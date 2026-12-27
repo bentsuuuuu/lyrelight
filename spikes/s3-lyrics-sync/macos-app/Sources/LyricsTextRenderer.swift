@@ -121,7 +121,8 @@ func buildKaraokeAttributedText(words: [LyricWord], fallbackText: String) -> Tex
     }
     var combined = Text("")
     for (idx, word) in words.enumerated() {
-        combined = combined + Text(word.text).customAttribute(KaraokeWordAttribute(wordIndex: idx))
+        let segment = Text(word.text).customAttribute(KaraokeWordAttribute(wordIndex: idx))
+        combined = Text("\(combined)\(segment)")
     }
     return combined
 }

@@ -53,7 +53,10 @@ APP_BIN="$APP_BUNDLE/Contents/MacOS/LyrelightS3Spike"
 APP_LOG="$OUT_DIR/app.log"
 SCREENSHOT="$OUT_DIR/overlay_karaoke.png"
 
-echo "==> [1/4] Testing & building Rust core (release)"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+ARCH="$(uname -m)"
+
+echo "==> [1/4] Testing & building Rust core (release, MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)"
 (
   cd "$RUST_DIR"
   cargo test --quiet
@@ -91,6 +94,7 @@ fi
 swiftc \
   -O \
   -swift-version 5 \
+  -target "${ARCH}-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" \
   -I "$GEN_DIR" \
   -Xcc "-fmodule-map-file=$MODULEMAP" \
   "$LIB_STATIC" \
