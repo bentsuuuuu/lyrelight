@@ -247,7 +247,7 @@ final class MetalGlowView: NSView {
         layer.backgroundColor = NSColor.clear.cgColor
         layer.presentsWithTransaction = false
         layer.allowsNextDrawableTimeout = true
-        layer.maximumDrawableCount = 2
+        layer.maximumDrawableCount = 3
         self.metalLayer = layer
         return layer
     }
@@ -398,7 +398,7 @@ final class MetalGlowView: NSView {
         let notch = currentNotchGeometry()
         let cornerRadius: Float = (settings.notchMode == .mock || (window?.screen?.safeAreaInsets.top ?? 0) > 0) ? 14.0 : 8.0
         let paletteColors = settings.palette.colors
-        let marginPts: Float = (settings.style == .g8Aurora ? 196.0 : 152.0) * settings.thicknessScale
+        let marginPts: Float = (settings.style == .g8Aurora ? 184.0 : 168.0) * settings.thicknessScale
 
         var uniforms = GlowUniforms(
             viewportAndTime: SIMD4<Float>(

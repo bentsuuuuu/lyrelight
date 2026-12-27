@@ -180,6 +180,7 @@ static float snoise3D(float3 v) {
 
 struct EdgeSample {
     float distEdge;
+    float distSoft;
     float notchMask;
     float dNotch;
 };
@@ -191,6 +192,11 @@ static inline EdgeSample sampleDisplayEdge(float2 pt, constant GlowUniforms &u) 
 
     float dOuter = sdRoundedBox(pt - halfSize, halfSize, cornerR);
     float distBezel = max(0.0, -dOuter);
+
+    // Smoothly rounded interior distance field prevents 45-degree corner miter creases in wide bloom.
+    float dHoriz = max(0.0, min(pt.x, size.x - pt.x));
+    float dVert = max(0.0, min(pt.y, size.y - pt.y));
+    float distSoftBase = max(0.0, sminPoly(dHoriz, dVert, 52.0));
 
     float notchW = u.notchParams.x;
     float notchH = u.notchParams.y;
@@ -206,10 +212,12 @@ static inline EdgeSample sampleDisplayEdge(float2 pt, constant GlowUniforms &u) 
 
         // Smooth union of outer bezel boundary and notch wall boundary.
         res.distEdge = max(0.0, sminPoly(distBezel, max(0.0, dNotch), notchFillet));
+        res.distSoft = max(0.0, sminPoly(distSoftBase, max(0.0, dNotch), notchFillet + 10.0));
         res.notchMask = smoothstep(-0.75, 1.25, dNotch);
         res.dNotch = dNotch;
     } else {
         res.distEdge = distBezel;
+        res.distSoft = distSoftBase;
         res.notchMask = 1.0;
         res.dNotch = 1e5;
     }
@@ -222,7 +230,7 @@ fragment half4 fragmentGlow(
     VertexOut in [[stage_in]],
     constant GlowUniforms &u [[buffer(0)]]
 ) {
-    float scale = max(u.viewportAndTime.z, 1.0);
+    float scale = max(u.viewportAndTime.z, 0.1);
     float2 pt = in.position.xy / scale;
     float2 size = u.viewportAndTime.xy;
     float time = u.viewportAndTime.w;
@@ -245,8 +253,8 @@ fragment half4 fragmentGlow(
     }
 
     // Early out for interior pixels beyond maximum glow reach.
-    float maxReach = (styleId == 1 ? 190.0 : 145.0) * thicknessScale;
-    if (edge.distEdge > maxReach) {
+    float maxReach = (styleId == 1 ? 175.0 : 160.0) * thicknessScale;
+    if (edge.distSoft > maxReach && edge.distEdge > maxReach) {
         return half4(0.0);
     }
 
@@ -263,14 +271,15 @@ fragment half4 fragmentGlow(
         float activeLoud = (styleId == 2) ? 0.45 : loudness;
         float phase = (styleId == 2) ? 0.0 : time * 0.35;
 
-        float rimWidth = (4.0 + 4.5 * activeBeat) * thicknessScale;
-        float midWidth = (18.0 + 34.0 * activeBeat + 10.0 * activeLoud) * thicknessScale;
-        float bloomWidth = (36.0 + 58.0 * activeBeat + 18.0 * activeLoud) * thicknessScale;
+        float rimWidth = (3.5 + 3.8 * activeBeat) * thicknessScale;
+        float midWidth = (13.0 + 18.0 * activeBeat + 6.0 * activeLoud) * thicknessScale;
+        float bloomWidth = (22.0 + 20.0 * activeBeat + 8.0 * activeLoud) * thicknessScale;
 
-        float d = edge.distEdge;
-        float rim = exp(-d / max(rimWidth, 1.0));
-        float mid = exp(-d / max(midWidth, 1.0));
-        float bloom = exp(-d / max(bloomWidth, 1.0));
+        float dRim = edge.distEdge;
+        float dSoft = edge.distSoft;
+        float rim = exp(-dRim / max(rimWidth, 1.0));
+        float mid = exp(-dSoft / max(midWidth, 1.0));
+        float bloom = exp(-dSoft / max(bloomWidth, 1.0));
 
         // Smooth angular 3-stop palette blend (no seam at +-pi).
         float w1 = 0.5 + 0.5 * cos(angle + phase);
@@ -279,13 +288,13 @@ fragment half4 fragmentGlow(
         baseColor = mix(baseColor, u.colorC.rgb, w2 * 0.48);
 
         // Hot luminous core right along the screen bezel on kicks.
-        float3 coreTint = mix(baseColor, float3(1.0, 0.96, 1.0), 0.42 * rim * (0.4 + 0.6 * activeBeat));
+        float3 coreTint = mix(baseColor, float3(1.0, 0.96, 1.0), 0.45 * rim * (0.4 + 0.6 * activeBeat));
 
-        float energy = (0.34 + 0.66 * activeBeat + 0.16 * activeLoud) * intensity;
-        float glow = (rim * 0.72 + mid * 0.52 + bloom * 0.26) * energy;
+        float energy = (0.34 + 0.66 * activeBeat + 0.14 * activeLoud) * intensity;
+        float glow = (rim * 0.78 + mid * 0.48 + bloom * 0.20) * energy;
 
-        // Smooth cutoff before border frame boundary so there is zero visible quad edge.
-        float fadeOut = 1.0 - smoothstep(maxReach * 0.72, maxReach, d);
+        // Wide, gentle tail fade well past the core glow so there is zero visible box edge on dark scenes.
+        float fadeOut = 1.0 - smoothstep(maxReach * 0.50, maxReach, dSoft);
         alpha = clamp(glow * fadeOut * edge.notchMask, 0.0, 0.96);
         rgb = coreTint * (0.95 + 0.35 * rim);
     } else {
@@ -293,39 +302,41 @@ fragment half4 fragmentGlow(
         float minDim = max(min(size.x, size.y), 1.0);
         float2 sp = pt / minDim;
 
-        float flowSpeed = 0.18 + 0.28 * loudness;
+        float flowSpeed = 0.16 + 0.24 * loudness;
         float t = time * flowSpeed;
 
         // 3 octaves of authentic 3D simplex noise (seamless across all 4 edges).
-        float n1 = snoise3D(float3(sp * 2.8 + float2(t * 0.55, -t * 0.35), t * 0.45));
-        float n2 = snoise3D(float3(sp * 5.8 + float2(n1 * 0.48 - t * 0.65, n1 * 0.38 + t * 0.40), t * 0.70 + 13.7));
-        float n3 = snoise3D(float3(sp * 11.5 + float2(n2 * 0.32 + t * 0.45, -n2 * 0.28 - t * 0.50), t * 1.05 + 29.3));
+        float n1 = snoise3D(float3(sp * 2.1 + float2(t * 0.45, -t * 0.25), t * 0.35));
+        float n2 = snoise3D(float3(sp * 4.2 + float2(n1 * 0.62 - t * 0.50, n1 * 0.52 + t * 0.32), t * 0.58 + 13.7));
+        float n3 = snoise3D(float3(sp * 8.5 + float2(n2 * 0.40 + t * 0.38, -n2 * 0.34 - t * 0.42), t * 0.90 + 29.3));
 
-        float fbm = 0.56 * n1 + 0.30 * n2 + 0.14 * n3;
-        float curtain = smoothstep(-0.35, 0.72, fbm);
-        float ribbonCrest = pow(clamp(0.5 + 0.5 * (n1 * 0.6 + n2 * 0.4), 0.0, 1.0), 1.6);
+        float fbm = 0.55 * n1 + 0.30 * n2 + 0.15 * n3;
+        float curtain = smoothstep(-0.45, 0.75, fbm);
+        float ribbonCrest = pow(clamp(0.5 + 0.5 * sin(fbm * 4.0 + time * 0.5), 0.0, 1.0), 2.0);
 
-        // Loudness drives curtain reach and luminance; beat adds subtle shimmer.
-        float reach = (26.0 + 78.0 * loudness + 22.0 * beat) * thicknessScale * (0.48 + 0.95 * curtain);
-        float d = edge.distEdge;
+        // Loudness drives silky curtain reach and luminance; beat adds subtle shimmer.
+        float reach = (16.0 + 34.0 * loudness + 10.0 * beat) * thicknessScale * (0.55 + 0.85 * curtain);
+        float dRim = edge.distEdge;
+        float dSoft = edge.distSoft;
 
-        float rim = exp(-d / max((5.5 + 5.0 * loudness) * thicknessScale, 1.0));
-        float auroraBody = exp(-d / max(reach, 4.0));
-        float mist = exp(-d / max(reach * 1.65, 8.0));
+        float rim = exp(-dRim / max((4.0 + 4.0 * loudness) * thicknessScale, 1.0));
+        float auroraBody = exp(-dSoft / max(reach, 4.0));
+        float mist = exp(-dSoft / max(reach * 1.25, 8.0));
 
-        // Northern lights color bands modulated by simplex field.
-        float bandT = clamp(0.5 + 0.55 * n1 + 0.25 * n2, 0.0, 1.0);
-        float accentT = clamp(0.5 + 0.65 * n2 + 0.35 * n3, 0.0, 1.0);
-        float3 auroraColor = mix(u.colorA.rgb, u.colorB.rgb, bandT);
-        auroraColor = mix(auroraColor, u.colorC.rgb, smoothstep(0.45, 0.92, accentT) * 0.72);
-        auroraColor = mix(auroraColor, float3(0.88, 1.0, 0.98), 0.30 * rim * ribbonCrest);
+        // Spectral aurora gradient: emerald-teal core -> polar cyan ribbons -> wispy violet outer tips.
+        float distNorm = clamp(dSoft / max(reach * 1.35, 12.0), 0.0, 1.0);
+        float waveShift = clamp(0.5 + 0.42 * n1 + 0.18 * n2, 0.0, 1.0);
+        float3 auroraColor = mix(u.colorA.rgb, u.colorB.rgb, clamp(waveShift * 0.75 + distNorm * 0.35, 0.0, 1.0));
+        float violetWeight = smoothstep(0.28, 0.95, distNorm * 0.75 + (0.5 + 0.5 * n2) * 0.45);
+        auroraColor = mix(auroraColor, u.colorC.rgb, violetWeight * 0.68);
+        auroraColor = mix(auroraColor, float3(0.86, 1.0, 0.96), 0.38 * rim * (0.45 + 0.55 * ribbonCrest));
 
-        float energy = (0.30 + 0.78 * loudness + 0.18 * beat) * intensity;
-        float glow = (rim * 0.55 + auroraBody * (0.48 + 0.55 * ribbonCrest) + mist * 0.22 * curtain) * energy;
+        float energy = (0.28 + 0.62 * loudness + 0.14 * beat) * intensity;
+        float glow = (rim * 0.68 + auroraBody * (0.36 + 0.34 * ribbonCrest) + mist * 0.14 * curtain) * energy;
 
-        float fadeOut = 1.0 - smoothstep(maxReach * 0.70, maxReach, d);
-        alpha = clamp(glow * fadeOut * edge.notchMask, 0.0, 0.96);
-        rgb = auroraColor * (0.95 + 0.40 * ribbonCrest);
+        float fadeOut = 1.0 - smoothstep(maxReach * 0.50, maxReach, dSoft);
+        alpha = clamp(glow * fadeOut * edge.notchMask, 0.0, 0.94);
+        rgb = auroraColor * (0.95 + 0.35 * ribbonCrest);
     }
 
     // Apply subtle dither and output premultiplied alpha for clean macOS compositing.
