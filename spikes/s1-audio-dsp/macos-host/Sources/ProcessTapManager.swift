@@ -650,15 +650,20 @@ final class ProcessTapManager {
         timer.setEventHandler { [weak self] in
             guard let self, self.started, !self.isSleeping, !self.isRecovering else { return }
             let snap = self.snapshotRtStats()
-            // Only treat a stall as a broken stream if callbacks had started flowing;
-            // Core Audio may keep callback_count == 0 during idle silence when nothing is playing.
+            let outputRunning = self.watchedOutputDeviceID != AudioObjectID(kAudioObjectUnknown) &&
+                (CoreAudioHelper.getUInt32Property(
+                    self.watchedOutputDeviceID,
+                    selector: kAudioDevicePropertyDeviceIsRunningSomewhere
+                ) ?? 0) != 0
             if snap.callback_count == self.lastWatchdogCallbacks {
-                if self.lastWatchdogCallbacks > 0 {
+                if outputRunning {
                     self.staleTicks += 1
                     if self.staleTicks >= 3 {
                         self.staleTicks = 0
                         self.performRecoveryLocked(reason: "ioproc_stall_watchdog")
                     }
+                } else {
+                    self.staleTicks = 0
                 }
             } else {
                 self.lastWatchdogCallbacks = snap.callback_count
