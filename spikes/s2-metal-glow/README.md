@@ -1,28 +1,122 @@
 # Spike S2: Metal Edge-Glow Overlay (G1 Pulse & G8 Aurora)
 
-Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issues/7) (extended by [issue #12](https://github.com/bentsuuuuu/lyrelight/issues/12) to measure both **G1 Pulse** and **G8 Aurora**).
+Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issues/7) (extended by [issue #12](https://github.com/bentsuuuuu/lyrelight/issues/12) to benchmark both **G1 Pulse** and **G8 Aurora**).
 
-Tests:
-- One borderless, click-through `NSPanel` per display (`LSUIElement = true` / `.accessory` activation policy, floating over native macOS fullscreen apps and across Spaces).
-- Two Metal edge-glow shaders driven by a deterministic fake envelope (independent of S1):
-  - **G1 Pulse** (default): SDF rounded rectangle + multi-layer glow falloff (+ static Reduce Motion variant).
-  - **G8 Aurora** (heaviest v1 shader): 3-octave domain-warped 3D simplex noise field along the edge, driven by loudness.
-- Mocked notch safe area (smooth SDF union around a top-center notch cutout + optional real `NSScreen.safeAreaInsets` detection).
-- **PF-02**: CPU with Glow alone, per shader.
-- **PF-03**: Idle CPU when silent, with zero frame callbacks running (`CADisplayLink` invalidated after presenting one transparent clear frame).
-- **Frame time**: CPU encode time + Metal GPU execution time (`MTLCommandBuffer.gpuStartTime`/`gpuEndTime`).
-- **FR-LD-08**: Hidden during screen sharing (`NSPanel.sharingType = .none`), verified against `ScreenCaptureKit` and `screencapture`.
+## What This Spike Builds
+
+- **Per-display borderless, click-through `NSPanel`** (`LSUIElement = true` / `.accessory` activation policy, `.nonactivatingPanel`, `hidesOnDeactivate = false`, `ignoresMouseEvents = true`, `level = .screenSaver`, `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`, auto-rebuilt on `NSApplication.didChangeScreenParametersNotification`).
+- **Direct `CAMetalLayer` + per-display `CADisplayLink` renderer** (`maximumDrawableCount = 3`, `presentsWithTransaction = false`, zero per-frame heap allocations via `setVertexBytes`/`setFragmentBytes`, precompiled `GlowShaders.metallib` with runtime `.metal` fallback).
+- **Two Metal shaders** driven by a deterministic fake audio envelope (independent of S1):
+  - **G1 Pulse** (v1 default): SDF rounded rectangle + smooth interior corner distance (`distSoft`, zero 45° miter creases) + multi-layer exponential glow falloff (+ static Reduce Motion variant for NFR-AX-01).
+  - **G8 Aurora** (heaviest v1 shader): 3-octave domain-warped 3D Ashima/Gustavson simplex noise field flowing seamlessly along all four edges, driven by loudness.
+- **Border-frame geometry optimization** (`--geometry border-frame` vs `--geometry fullscreen`): 4 non-overlapping edge quads (24 vertices, no vertex buffer) covering the perimeter + notch so Apple Silicon TBDR skips fragment shading on interior screen tiles while producing pixel-identical output.
+- **Mocked notch safe area** (`--notch mock` default, plus `--notch real` using `NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`): smooth polynomial SDF union wrapping the glow seamlessly around a top-center notch cutout.
+- **Zero-callback silent idle (PF-03)**: when audio goes silent, presents one transparent clear frame and calls `CADisplayLink.invalidate()` so zero frame callbacks and zero Metal command buffers execute.
+- **Screen-sharing exclusion (FR-LD-08)**: sets `NSPanel.sharingType = .none` by default, verified automatically against both `ScreenCaptureKit` (`SCScreenshotManager`) and `screencapture` CLI.
+
+---
+
+## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — Bare-Metal M2 + 2 External Displays HITL Pending)
+
+| Check | Requirement | Measured (macOS 26.6.2 Cloud VM, 60 Hz) | Status |
+| --- | --- | --- | --- |
+| **G1 Pulse CPU & Frame Time** | PF-02 (v1 default) | **2.93%** CPU (1 disp) / **4.62%** CPU (2 sim disp), **0.85 ms** GPU p50 (`1.03 ms` p95), **0.18 ms** CPU encode p50, **37.1 MB** RSS, locked **60.0 FPS** | **PASS on VM; M2 dual-display HITL pending** |
+| **G8 Aurora CPU & Frame Time** | PF-02 (heaviest shader, #12) | **3.88%** CPU (1 disp) / **4.84%** CPU (2 sim disp), **1.52 ms** GPU p50 (`1.61 ms` p95), **0.10 ms** CPU encode p50 (`1.11 ms` GPU p95 at `--render-scale 0.5`), **37.2 MB** RSS, locked **60.0 FPS** | **PASS on VM; M2 dual-display HITL pending** |
+| **Silent Idle CPU** | PF-03 (no frame callback) | **0.006%–0.01%** CPU (`0.0003s` user / `0.0003s` sys over 10 s), **`0` callbacks**, **`0` command buffers**, `CADisplayLink` invalidated | **PASS** |
+| **Fullscreen Apps & Spaces** | Above fullscreen + Spaces | **PASS** — panel stayed visible (`isVisible=Y`, `isOnActiveSpace=Y`) above native fullscreen Space and after returning to Desktop, non-activating (`NSApp.isActive=N`), click-through (`ignoresMouseEvents=Y`), edge luma `73.5` over `~23` dark fullscreen app | **PASS** |
+| **Hidden During Screen Sharing** | FR-LD-08 (`sharingType = .none`) | **PASS** — `ScreenCaptureKit` & `screencapture` edge diff dropped from `42.65` (`.readOnly` control) to **`0.03`** (`.none` protected); `CGWindowList` shareable count `1 -> 0` | **PASS** |
+| **Mocked Notch & Visual Quality** | HITL judgment | Verified via screenshots on macOS 26.6.2 VM (smooth bezel + notch fillets, clean G1 halo & translucent G8 aurora curtains); **human review on M2 + both external displays still required** | **VM verified; HITL pending** |
+
+---
+
+## Verified Results: macOS 26.6.2 Cloud VM (`25G83`)
+
+- **Host / VM**: Cursor Cloud macOS VM (`VirtualMac2,1`, 6 CPUs, 10 GiB RAM), **macOS 26.6.2 (`25G83`)**, Xcode 27.2 SDK (`MacOSX27.2.sdk`), `Apple Swift 6.4.2`, precompiled `GlowShaders.metallib`.
+- **Metal GPU**: `Apple Paravirtual device` (`unifiedMemory = true`).
+- **Display**: 1 × `Apple Virtual` (`1280x800 pt @1x`, `maxFPS = 60`, `safeAreaInsets = 0`). Simulated 2-display runs (`--simulate-displays 2`) create 2 independent `NSPanel` + `CAMetalLayer` + `CADisplayLink` pipelines.
+
+### 1. Single Display (`1280x800@1x`, 60 Hz, 10 s per phase, scale `1.0`)
+
+| Phase | Process CPU % | User / Sys (s) | RSS (MB) | FPS/disp | Callbacks | CPU Encode p50 / p95 / max (ms) | GPU Exec p50 / p95 / max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G1 Pulse** (`border-frame`) | **2.93%** | `0.137` / `0.156` | `69.8`* | `60.0` | `600` | `0.180` / `0.285` / `0.389` | `0.847` / `1.026` / `1.196` |
+| **G8 Aurora** (`border-frame`) | **3.88%** | `0.189` / `0.198` | `69.8`* | `60.0` | `600` | `0.100` / `0.136` / `0.175` | `1.520` / `1.611` / `3.107` |
+| **G1 Pulse** (`fullscreen`, 6 s) | `4.12%` | `0.123` / `0.124` | `69.8`* | `60.0` | `360` | `0.275` / `0.342` / `0.566` | `1.011` / `1.081` / `6.128` |
+| **G8 Aurora** (`fullscreen`, 6 s) | `3.87%` | `0.117` / `0.115` | `69.8`* | `60.0` | `360` | `0.098` / `0.129` / `0.242` | `1.548` / `1.626` / `1.782` |
+| **Silent Idle (PF-03)** | **0.006%** | `0.0003` / `0.0003` | `69.7`* | `0.0` | **`0`** | `0.000` / `0.000` / `0.000` | `0.000` / `0.000` / `0.000` |
+
+*\*Includes ~32 MB of `ScreenCaptureKit` framework buffers mapped during the in-process FR-LD-08 verification phase; pure Metal runs below sit at **37.0–37.2 MB RSS**.*
+
+### 2. Simulated Two Displays (`2 × 1280x800@1x`, 60 Hz, 10 s per phase)
+
+#### Native scale (`--render-scale 1.0`)
+
+| Phase | Process CPU % | RSS (MB) | FPS/disp | Callbacks | CPU Encode* p50 / p95 (ms) | GPU Exec p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G1 Pulse** (`border-frame`) | **4.62%** | `37.1` | `60.0` | `1200` | `12.139`* / `17.615`* | `0.834` / `1.063` |
+| **G8 Aurora** (`border-frame`) | **4.84%** | `37.2` | `59.9` | `1200` | `0.076` / `17.373`* | `0.816` / `1.590` |
+| **G1 Pulse** (`fullscreen`, 6 s) | `4.71%` | `37.2` | `60.0` | `720` | `0.075` / `0.112` | `0.854` / `1.045` |
+| **G8 Aurora** (`fullscreen`, 6 s) | `4.47%` | `37.2` | `60.0` | `720` | `0.059` / `0.100` | `1.296` / `1.515` |
+| **Silent Idle (PF-03)** | **0.01%** | `36.9` | `0.0` | **`0`** | `0.000` / `0.000` | `0.000` / `0.000` |
+
+#### Half-resolution drawable scale (`--render-scale 0.5`, bilinearly upscaled by WindowServer)
+
+| Phase | Process CPU % | RSS (MB) | FPS/disp | CPU Encode* p50 / p95 (ms) | GPU Exec p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **G1 Pulse** (`border-frame`) | **4.38%** | `37.0` | `60.0` | `0.074` / `0.116` | `0.829` / `0.963` |
+| **G8 Aurora** (`border-frame`) | **4.86%** | `37.1` | `60.0` | `0.076` / `0.260` | `0.891` / **`1.108`** (-30% vs 1.0×) |
+| **G1 Pulse** (`fullscreen`, 6 s) | `4.40%` | `37.1` | `59.9` | `0.076` / `0.262` | `0.842` / `0.951` |
+| **G8 Aurora** (`fullscreen`, 6 s) | `4.65%` | `37.2` | `59.9` | `0.073` / `16.412`* | **`0.595`** (-54%) / `1.124` |
+| **Silent Idle (PF-03)** | **0.01%** | `36.9` | `0.0` | `0.000` / `0.000` | `0.000` / `0.000` |
+
+*\*`cpuEncodeMs` brackets `metalLayer.nextDrawable()`. When `--simulate-displays 2` runs two panels on the same 60 Hz virtual display, vsync phase alignment can occasionally fill a panel's 3-drawable pool so `nextDrawable()` blocks 12–19 ms waiting for WindowServer's vsync release, while actual CPU encode work stays `~0.06–0.18 ms`. On real separate displays each panel owns its own display vsync; v1 should still encode on a dedicated render queue or guard `nextDrawable()` so main-thread UI never stalls.*
+
+#### `--fps 120` run (2 simulated displays, 8 s)
+
+The VM's `Apple Virtual` display caps at `maxFPS = 60`, so `CADisplayLink` locked at `59.5–60.0 FPS/disp` (`3.50%` CPU for G1 Pulse, `4.09%` CPU for G8 Aurora, `0.01%` Silent Idle with `0` callbacks). True 120 Hz ProMotion requires bare-metal testing.
+
+### 3. FR-LD-08 Screen Sharing & Fullscreen/Spaces Verification
+
+- **ScreenCaptureKit (`SCScreenshotManager.captureImage`)**: **PASS** — `.readOnly` control edge diff = `42.65`, `.none` protected edge diff = **`0.03`**. Note: `SCShareableContent` still lists the panel in `content.windows` metadata (`ownWindows = 1`), while `SCScreenshotManager` completely excludes its pixels from the captured frame.
+- **`screencapture` CLI**: **PASS** — `.readOnly` control edge diff = `42.65`, `.none` protected edge diff = **`0.03`**; `CGWindowListCopyWindowInfo` shareable window count (`kCGWindowSharingState != 0`) dropped from `1` to `0`.
+- **Native Fullscreen App & Spaces**: **PASS** — launched a separate regular Cocoa app (`LyrelightS2FullscreenTarget.app`), entered a native macOS Fullscreen Space, verified `isVisible = true`, `isOnActiveSpace = true`, `NSApp.isActive = false`, `isKeyWindow = false`, `ignoresMouseEvents = true`, verified bright glow over the dark fullscreen Space (`edgeLuma = 73.5` vs `~23` background), and verified panels remained visible on active Space after exiting fullscreen back to Desktop.
+
+---
+
+## Design Findings Carried Into v1
+
+1. **Triple-buffered `CAMetalLayer` (`maximumDrawableCount = 3`)**: Double buffering (`2`) caused 16.6 ms `nextDrawable()` stalls even on a single display; raising to `3` brought single-display encode p50 down to `0.10–0.18 ms`.
+2. **Smooth interior corner distance (`distSoft`)**: Standard rounded-box SDF produces visible 45° diagonal miter creases inside wide ambient blooms against dark fullscreen windows. Combining bezel SDF (`distEdge`) for the crisp inner rim with a smoothly blended interior corner distance (`distSoft`) and wide tail fade removes both corner creases and inner box edges.
+3. **`--render-scale 0.5` is a high-leverage safety valve for G8 Aurora on 4K/5K Retina displays**: Soft ambient edge glow has no high-frequency sub-pixel detail; rendering at 0.5× backing scale cut G8 Aurora GPU p95 by ~30% even at `1280x800@1x` and scales quadratically (4× fewer fragments) on 2× Retina external displays without visible softness loss.
+4. **Xcode 27.2 / macOS 26+ SDK**: Use `CGWindowLevelKey.statusWindow` (not `.statusBarWindow`) and synchronous `NSLock.withLock` wrappers for Swift 6 concurrency cleanliness.
+
+## VM Trust Limits vs Bare-Metal M2 (macOS 27 + Two External Displays)
+
+1. **Pixel count**: VM is `1280x800@1x` (1.02 Mpx per panel) vs two real external displays on M2 (e.g., 2× 4K/Retina = 8–16+ Mpx total). Expect higher GPU load on M2, making the `border-frame` geometry and `--render-scale 0.5` benchmarks important to compare locally.
+2. **Paravirtualized GPU**: `Apple Paravirtual device` timings do not reflect bare-metal M2 GPU clocks, memory bandwidth, or WindowServer compositor cost across two physical scanout engines.
+3. **60 Hz virtual cap & no physical notch**: 120 Hz ProMotion and real `NSScreen.safeAreaInsets` need bare-metal hardware.
+4. **HITL visual judgment**: A human must judge how G1 Pulse and G8 Aurora look across both external displays (and test real Zoom/Meet/Discord/OBS screen sharing).
+
+---
 
 ## Run Locally (HITL on Bare-Metal M2 with Both External Displays)
 
 ```bash
+git fetch origin cursor/spike-s2-metal-glow-a1f2
+git checkout cursor/spike-s2-metal-glow-a1f2
 chmod +x spikes/s2-metal-glow/scripts/run-spike.sh
 
-# 1. Interactive HITL mode (use the "✦ S2" menu bar icon to judge G1 Pulse, G8 Aurora, mocked notch, silent idle, FR-LD-08)
+# 1. Interactive HITL mode (use the "✦ S2" menu bar item to judge G1 Pulse, G8 Aurora,
+#    G1 Static / Reduce Motion, mocked notch, silent idle, and FR-LD-08 screen sharing)
 ./spikes/s2-metal-glow/scripts/run-spike.sh --interactive
 
-# 2. Automated benchmark across all attached displays (PF-02 G1 & G8, PF-03 silent idle, FR-LD-08, fullscreen & Spaces)
-./spikes/s2-metal-glow/scripts/run-spike.sh --benchmark --fps 60 --phase-seconds 10
+# 2. Automated benchmark across ALL attached displays at native 1.0x scale (60 Hz)
+./spikes/s2-metal-glow/scripts/run-spike.sh --benchmark --fps 60 --phase-seconds 10 --out /tmp/lyrelight-s2-m2-scale10
+
+# 3. Optional: compare 0.5x render scale on Retina/4K displays (especially for G8 Aurora)
+./spikes/s2-metal-glow/scripts/run-spike.sh --benchmark --fps 60 --phase-seconds 10 --render-scale 0.5 --no-screen-share-check --no-fullscreen-check --out /tmp/lyrelight-s2-m2-scale05
 ```
 
-Artifacts (`report.txt`, `metrics.json`, `app.log`, and PNG screenshots) are written to `/tmp/lyrelight-s2-artifacts/`.
+Check during HITL:
+1. Open `/tmp/lyrelight-s2-m2-scale10/report.txt` for **PF-02** (G1 Pulse & G8 Aurora CPU % and frame time), **PF-03** (Silent Idle CPU % and `0` callbacks), **FR-LD-08** (`PASS`), and **Fullscreen & Spaces** (`PASS`).
+2. In `--interactive` mode, switch between **G1 Pulse**, **G8 Aurora**, and **G1 Static**, swipe across Spaces / enter a fullscreen app (e.g., YouTube/Safari/VS Code), verify clicks pass through cleanly, and verify the glow disappears in a real screen-sharing preview (Zoom / Discord / QuickTime Screen Recording).
