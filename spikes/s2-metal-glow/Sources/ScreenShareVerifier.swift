@@ -103,11 +103,31 @@ final class ScreenShareVerifier {
     }
 
     private final class CaptureBox: @unchecked Sendable {
-        let lock = NSLock()
-        var done = false
-        var image: CGImage?
-        var winCount: Int?
-        var error: String?
+        private let lock = NSLock()
+        private var done = false
+        private var image: CGImage?
+        private var winCount: Int?
+        private var error: String?
+
+        func complete(image: CGImage?, winCount: Int?, error: String?) {
+            lock.withLock {
+                self.image = image
+                self.winCount = winCount
+                self.error = error
+                self.done = true
+            }
+        }
+
+        func isDone() -> Bool {
+            lock.withLock { done }
+        }
+
+        func snapshot() -> (image: CGImage?, winCount: Int?, error: String?) {
+            lock.withLock {
+                let err = (!done && error == nil) ? "Timed out waiting for ScreenCaptureKit capture" : error
+                return (image, winCount, err)
+            }
+        }
     }
 
     static func captureViaScreenCaptureKit() -> (image: CGImage?, overlayWindowsVisible: Int?, error: String?) {
@@ -136,29 +156,17 @@ final class ScreenShareVerifier {
             } catch {
                 err = error.localizedDescription
             }
-            box.lock.lock()
-            box.image = img
-            box.winCount = winCount
-            box.error = err
-            box.done = true
-            box.lock.unlock()
+            box.complete(image: img, winCount: winCount, error: err)
         }
 
         let deadline = Date().addingTimeInterval(10.0)
         while Date() < deadline {
-            box.lock.lock()
-            let finished = box.done
-            box.lock.unlock()
-            if finished { break }
+            if box.isDone() { break }
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.03))
         }
 
-        box.lock.lock()
-        defer { box.lock.unlock() }
-        if !box.done && box.error == nil {
-            box.error = "Timed out waiting for ScreenCaptureKit capture"
-        }
-        return (box.image, box.winCount, box.error)
+        let snap = box.snapshot()
+        return (snap.image, snap.winCount, snap.error)
     }
 
     static func countVisibleOwnWindowsInCGWindowList() -> Int {

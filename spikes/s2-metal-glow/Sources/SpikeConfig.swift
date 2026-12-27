@@ -96,7 +96,7 @@ enum OverlayWindowLevel: String, CaseIterable {
         case .screenSaver:
             return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
         case .statusBarPlus:
-            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusBarWindow)) + 1)
+            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         case .statusBar:
             return .statusBar
         }

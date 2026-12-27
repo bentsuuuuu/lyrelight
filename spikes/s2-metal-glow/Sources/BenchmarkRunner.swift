@@ -293,7 +293,7 @@ final class BenchmarkRunner {
         }
 
         // Wait for fullscreen helper to exit and return to desktop Space.
-        RunLoop.main.run(until: Date().addingTimeInterval(4.5))
+        RunLoop.main.run(until: Date().addingTimeInterval(5.2))
         let visibleDesktop = panelManager.slots.allSatisfy { $0.panel.isVisible && $0.panel.isOnActiveSpace }
 
         panelManager.enterSilentIdle()
