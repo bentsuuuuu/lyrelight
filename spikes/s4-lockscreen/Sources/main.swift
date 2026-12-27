@@ -112,7 +112,7 @@ struct LockScreenLyricsView: View {
     let spaceLevel: Int32
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .center) {
             Color.clear
 
             VStack(spacing: 10) {
@@ -150,7 +150,7 @@ struct LockScreenLyricsView: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(Color(red: 1.0, green: 0.18, blue: 0.47), lineWidth: 3)
             )
-            .padding(.bottom, 64)
+            .offset(y: -20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
