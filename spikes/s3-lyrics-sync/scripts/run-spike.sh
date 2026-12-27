@@ -11,6 +11,7 @@ OUT_DIR="/tmp/lyrelight-s3-artifacts"
 MODE="--bench"
 POLL_MS="500"
 DURATION="11"
+TAKE_SCREENSHOT="1"
 EXTRA_ARGS=()
 
 usage() {
@@ -31,6 +32,9 @@ Options:
   --out DIR         Output directory for app bundle, logs & screenshots (default: /tmp/lyrelight-s3-artifacts).
   --offline         Skip live LRCLIB network fetches in --bench mode.
   --hide-from-capture  Set NSWindow.sharingType = .none (FR-LD-08).
+  --fps N           Overlay TimelineView target FPS (0 = default .animation, e.g. 30 or 60).
+  --no-glow         Draw clipped karaoke fill directly without offscreen shadow glow layer.
+  --no-screenshot   Skip spawning screencapture during --bench mode for pure CPU sampling.
 EOF
 }
 
@@ -40,7 +44,9 @@ while [[ $# -gt 0 ]]; do
     --poll-ms) POLL_MS="$2"; shift 2 ;;
     --duration) DURATION="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
-    --offline|--hide-from-capture|--ask-automation) EXTRA_ARGS+=("$1"); shift ;;
+    --fps) EXTRA_ARGS+=(--fps "$2"); shift 2 ;;
+    --no-screenshot) TAKE_SCREENSHOT="0"; shift ;;
+    --offline|--hide-from-capture|--ask-automation|--no-glow) EXTRA_ARGS+=("$1"); shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -150,7 +156,7 @@ CMD=(
   --duration "$DURATION"
 )
 
-if [[ "$MODE" == "--bench" ]]; then
+if [[ "$MODE" == "--bench" && "$TAKE_SCREENSHOT" == "1" ]]; then
   CMD+=(--screenshot "$SCREENSHOT")
 fi
 

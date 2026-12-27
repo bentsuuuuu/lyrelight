@@ -89,6 +89,8 @@ struct AppConfig {
     var skipNetwork: Bool = false
     var hideFromCapture: Bool = false
     var askAutomation: Bool = false
+    var targetFps: Int = 0
+    var enableGlow: Bool = true
 
     static func parse(arguments: [String]) -> AppConfig {
         var cfg = AppConfig()
@@ -135,6 +137,12 @@ struct AppConfig {
                 i += 1
             case "--ask-automation":
                 cfg.askAutomation = true
+                i += 1
+            case "--fps" where i + 1 < arguments.count:
+                cfg.targetFps = max(0, Int(arguments[i + 1]) ?? 0)
+                i += 2
+            case "--no-glow":
+                cfg.enableGlow = false
                 i += 1
             default:
                 i += 1
@@ -214,7 +222,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        logger.log("app_launched mode=\(config.mode.rawValue) pid=\(ProcessInfo.processInfo.processIdentifier) coreVersion=\(coreVersion()) pollMs=\(config.pollIntervalMs)")
+        logger.log("app_launched mode=\(config.mode.rawValue) pid=\(ProcessInfo.processInfo.processIdentifier) coreVersion=\(coreVersion()) pollMs=\(config.pollIntervalMs) fps=\(config.targetFps) glow=\(config.enableGlow)")
 
         do {
             coordinator = try LyricsCoordinator(
@@ -245,7 +253,12 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             logger.log("no_screen_available")
             return
         }
-        let vm = OverlayViewModel(syncEngine: syncEngine, renderMetrics: renderMetrics)
+        let vm = OverlayViewModel(
+            syncEngine: syncEngine,
+            renderMetrics: renderMetrics,
+            targetFps: config.targetFps,
+            enableGlow: config.enableGlow
+        )
         let panel = LyricsOverlayPanel(
             screen: screen,
             clickThrough: true,
@@ -573,8 +586,8 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
                                        item.name, item.latencyMs, item.residualErrMs))
             }
 
-            self.logger.log(String(format: "LYRICS_CPU_ACTIVE wall_s=%.2f total_cpu_pct=%.2f user_pct=%.2f sys_pct=%.2f rss_mb=%.2f",
-                                   endRes.wallSec - startRes.wallSec, activeCpu.total, activeCpu.user, activeCpu.sys, endRes.rssMB))
+            self.logger.log(String(format: "LYRICS_CPU_ACTIVE wall_s=%.2f total_cpu_pct=%.2f user_pct=%.2f sys_pct=%.2f rss_mb=%.2f fps_cfg=%d glow=%@",
+                                   endRes.wallSec - startRes.wallSec, activeCpu.total, activeCpu.user, activeCpu.sys, endRes.rssMB, self.config.targetFps, "\(self.config.enableGlow)"))
 
             if let pStart = pauseStartRes, let pEnd = pauseEndRes {
                 let pausedCpu = cpuPercent(from: pStart, to: pEnd)
@@ -690,6 +703,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
                 vm.providerBadge = "fetching..."
                 vm.fetchLatencyText = "—"
                 self.syncEngine.clearDocument()
+                vm.textCache.invalidate()
 
                 let query = TrackQuery(
                     artist: sample.artist,

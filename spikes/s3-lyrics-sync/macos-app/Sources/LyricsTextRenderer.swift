@@ -47,6 +47,7 @@ struct KaraokeFillTextRenderer: TextRenderer {
     let fillColor: Color
     let unfilledColor: Color
     let glowColor: Color
+    let enableGlow: Bool
     let metrics: RenderMetricsCollector?
 
     var animatableData: Double {
@@ -94,11 +95,18 @@ struct KaraokeFillTextRenderer: TextRenderer {
                             width: bounds.width * progress + 2.0,
                             height: bounds.height + 28.0
                         )
-                        ctx.drawLayer { layer in
-                            layer.clip(to: Path(clipRect))
-                            layer.addFilter(.shadow(color: glowColor.opacity(0.65), radius: 6, x: 0, y: 0))
-                            layer.addFilter(.colorMultiply(fillColor))
-                            layer.draw(run)
+                        if enableGlow {
+                            ctx.drawLayer { layer in
+                                layer.clip(to: Path(clipRect))
+                                layer.addFilter(.shadow(color: glowColor.opacity(0.65), radius: 6, x: 0, y: 0))
+                                layer.addFilter(.colorMultiply(fillColor))
+                                layer.draw(run)
+                            }
+                        } else {
+                            var filled = ctx
+                            filled.clip(to: Path(clipRect))
+                            filled.addFilter(.colorMultiply(fillColor))
+                            filled.draw(run)
                         }
                     }
                 }
@@ -110,6 +118,35 @@ struct KaraokeFillTextRenderer: TextRenderer {
             let us = (t1 >= t0) ? Double(t1 - t0) / 1000.0 : 0.0
             metrics.record(drawUs: us)
         }
+    }
+}
+
+/// Memoizes the concatenated per-word SwiftUI `Text` across frames when the active line has not changed.
+final class KaraokeTextCache {
+    private var cachedLineIndex: UInt32? = nil
+    private var cachedLineText: String = ""
+    private var cachedWordCount: Int = -1
+    private var cachedText: Text = Text("")
+    private var hasValue: Bool = false
+
+    func text(for snapshot: SyncSnapshot, fallbackText: String) -> Text {
+        if hasValue,
+           cachedLineIndex == snapshot.activeLineIndex,
+           cachedLineText == snapshot.currentLineText,
+           cachedWordCount == snapshot.currentWords.count {
+            return cachedText
+        }
+        let built = buildKaraokeAttributedText(words: snapshot.currentWords, fallbackText: fallbackText)
+        cachedLineIndex = snapshot.activeLineIndex
+        cachedLineText = snapshot.currentLineText
+        cachedWordCount = snapshot.currentWords.count
+        cachedText = built
+        hasValue = true
+        return built
+    }
+
+    func invalidate() {
+        hasValue = false
     }
 }
 
