@@ -264,12 +264,13 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             clickThrough: true,
             hideFromScreenCapture: config.hideFromCapture
         )
+        let capsuleFrame = LyricsOverlayPanel.capsuleFrame(for: screen)
         panel.contentViewController = NSHostingController(rootView: LyricsOverlayView(model: vm))
-        panel.setFrame(screen.frame, display: true)
+        panel.setFrame(capsuleFrame, display: true)
         panel.orderFrontRegardless()
         viewModel = vm
         overlayPanel = panel
-        logger.log("overlay_ready frame=\(NSStringFromRect(screen.frame)) ignoresMouseEvents=\(panel.ignoresMouseEvents) level=\(panel.level.rawValue) sharingType=\(panel.sharingType.rawValue)")
+        logger.log("overlay_ready frame=\(NSStringFromRect(panel.frame)) ignoresMouseEvents=\(panel.ignoresMouseEvents) level=\(panel.level.rawValue) sharingType=\(panel.sharingType.rawValue)")
     }
 
     private func runPlayerProbe() {

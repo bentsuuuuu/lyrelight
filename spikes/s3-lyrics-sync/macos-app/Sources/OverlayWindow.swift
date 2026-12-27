@@ -1,11 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// Borderless, transparent, click-through overlay panel that floats above desktop & fullscreen spaces.
+/// Borderless, transparent, click-through overlay panel sized tightly to the lyric capsule
+/// so CoreAnimation/Metal only composites the lyric region instead of a full-screen surface.
 final class LyricsOverlayPanel: NSPanel {
+    static func capsuleFrame(for screen: NSScreen) -> NSRect {
+        let visible = screen.visibleFrame
+        let width = min(960.0, max(320.0, visible.width - 80.0))
+        let height: CGFloat = 175.0
+        let x = (visible.midX - width / 2.0).rounded()
+        let y = (visible.minY + 56.0).rounded()
+        return NSRect(x: x, y: y, width: width.rounded(), height: height)
+    }
+
     init(screen: NSScreen, clickThrough: Bool, hideFromScreenCapture: Bool) {
+        let frame = Self.capsuleFrame(for: screen)
         super.init(
-            contentRect: screen.frame,
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -63,36 +74,11 @@ struct LyricsOverlayView: View {
     @ObservedObject var model: OverlayViewModel
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.clear
-
-            if model.targetFps > 0 {
-                if model.isPlaying {
-                    TimelineView(.periodic(from: .now, by: 1.0 / Double(model.targetFps))) { _ in
-                        overlayCard(nowNs: DispatchTime.now().uptimeNanoseconds)
-                    }
-                } else {
-                    overlayCard(nowNs: DispatchTime.now().uptimeNanoseconds)
-                }
-            } else {
-                TimelineView(.animation(paused: !model.isPlaying)) { _ in
-                    overlayCard(nowNs: DispatchTime.now().uptimeNanoseconds)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private func overlayCard(nowNs: UInt64) -> some View {
-        let snap = model.syncEngine.queryAt(nowMonotonicNs: nowNs)
-        let _ = model.onTimelineTick?(nowNs, snap)
-
         VStack(spacing: 10) {
-            // Compact telemetry header
+            // Static telemetry header (outside TimelineView so CA caches it across frames)
             HStack(spacing: 10) {
                 Circle()
-                    .fill(snap.isPlaying ? Color.green : Color.orange)
+                    .fill(model.isPlaying ? Color.green : Color.orange)
                     .frame(width: 9, height: 9)
                 Text("LYRELIGHT S3")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -105,15 +91,58 @@ struct LyricsOverlayView: View {
                 Text("\(model.providerBadge) · \(model.timingBadge) · \(model.fetchLatencyText)")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color.white.opacity(0.75))
-                Text(String(format: "%.2fs", snap.positionMs / 1000.0))
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.yellow)
             }
 
-            // Active lyric line with SwiftUI TextRenderer word-by-word karaoke fill
-            let activeText = snap.currentLineText.isEmpty ? "♪  ♪  ♪" : snap.currentLineText
-            let activeWordIdx = snap.activeWordIndex.map { Int($0) } ?? -1
+            // TimelineView scoped strictly to the live lyric line + next-line preview
+            if model.targetFps > 0 {
+                if model.isPlaying {
+                    TimelineView(.periodic(from: .now, by: 1.0 / Double(model.targetFps))) { _ in
+                        lyricContent(nowNs: DispatchTime.now().uptimeNanoseconds)
+                    }
+                } else {
+                    lyricContent(nowNs: DispatchTime.now().uptimeNanoseconds)
+                }
+            } else {
+                TimelineView(.animation(paused: !model.isPlaying)) { _ in
+                    lyricContent(nowNs: DispatchTime.now().uptimeNanoseconds)
+                }
+            }
 
+            if !model.statusLine.isEmpty {
+                Text(model.statusLine)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.65))
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color.black.opacity(0.78))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.cyan.opacity(0.8), Color(red: 1.0, green: 0.25, blue: 0.65).opacity(0.8)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    lineWidth: 2
+                )
+        )
+        .padding(4)
+    }
+
+    @ViewBuilder
+    private func lyricContent(nowNs: UInt64) -> some View {
+        let snap = model.syncEngine.queryAt(nowMonotonicNs: nowNs)
+        let _ = model.onTimelineTick?(nowNs, snap)
+        let activeText = snap.currentLineText.isEmpty ? "♪  ♪  ♪" : snap.currentLineText
+        let activeWordIdx = snap.activeWordIndex.map { Int($0) } ?? -1
+
+        VStack(spacing: 8) {
             model.textCache.text(for: snap, fallbackText: activeText)
                 .font(.system(size: 34, weight: .heavy, design: .rounded))
                 .foregroundStyle(Color.white)
@@ -132,36 +161,10 @@ struct LyricsOverlayView: View {
                 )
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .center)
 
-            // Upcoming line preview
             Text(snap.nextLineText.isEmpty ? " " : snap.nextLineText)
                 .font(.system(size: 18, weight: .medium, design: .rounded))
                 .foregroundStyle(Color.white.opacity(0.55))
                 .lineLimit(1)
-
-            if !model.statusLine.isEmpty {
-                Text(model.statusLine)
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.65))
-            }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 18)
-        .frame(maxWidth: 960)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color.black.opacity(0.78))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [Color.cyan.opacity(0.8), Color(red: 1.0, green: 0.25, blue: 0.65).opacity(0.8)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ),
-                    lineWidth: 2
-                )
-        )
-        .padding(.bottom, 64)
     }
 }
