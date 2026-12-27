@@ -299,11 +299,28 @@ impl DspEngine {
     }
 
     pub fn push_samples(&mut self, mono_samples: &[f32]) -> (u32, LyreDspFrameResult) {
-        let hops = self.push_samples_with_cb(mono_samples, |_| {});
-        (hops, self.last_result)
+        let mut agg_beat: u8 = 0;
+        let mut agg_env: f32 = 0.0;
+        let mut agg_process_ns: u64 = 0;
+        let hops = self.push_samples_with_cb(mono_samples, |res| {
+            agg_beat |= res.beat_detected;
+            if res.envelope > agg_env {
+                agg_env = res.envelope;
+            }
+            agg_process_ns = agg_process_ns.saturating_add(res.process_time_ns);
+        });
+        let mut out = self.last_result;
+        if hops > 0 {
+            out.beat_detected = agg_beat;
+            out.envelope = agg_env.max(out.envelope);
+            out.process_time_ns = agg_process_ns;
+        }
+        (hops, out)
     }
 
-    /// Drain all currently available samples from `rb` using the pre-allocated scratch buffer.
+    /// Drain all currently available samples from `rb` using a stack scratch buffer.
+    /// Aggregates `beat_detected` (OR), peak `envelope` (MAX), and `process_time_ns` (SUM)
+    /// across all hops executed in this drain so multi-hop buffers (e.g. 512 frames) never drop a beat.
     /// Zero heap allocations.
     pub fn drain_ring_buffer(
         &mut self,
@@ -311,11 +328,12 @@ impl DspEngine {
     ) -> (u32, LyreDspFrameResult, u64) {
         let mut total_hops = 0u32;
         let mut last_host_time_ns = 0u64;
+        let mut agg_beat: u8 = 0;
+        let mut agg_env: f32 = 0.0;
+        let mut agg_process_ns: u64 = 0;
 
         // Bound iterations per call so a runaway producer cannot starve the caller.
         for _ in 0..8 {
-            // SAFETY: We temporarily borrow `drain_scratch` via raw slice copy inside `pop_slice`
-            // without aliasing `self` during `push_samples` by using a stack buffer of 512 samples.
             let mut stack_buf = [0.0f32; 512];
             let (n, ts) = rb.pop_slice(&mut stack_buf);
             if ts != 0 {
@@ -324,14 +342,26 @@ impl DspEngine {
             if n == 0 {
                 break;
             }
-            total_hops += self.push_samples_with_cb(&stack_buf[..n], |_| {});
+            total_hops += self.push_samples_with_cb(&stack_buf[..n], |res| {
+                agg_beat |= res.beat_detected;
+                if res.envelope > agg_env {
+                    agg_env = res.envelope;
+                }
+                agg_process_ns = agg_process_ns.saturating_add(res.process_time_ns);
+            });
             if n < stack_buf.len() {
                 break;
             }
         }
 
         let _ = &self.drain_scratch;
-        (total_hops, self.last_result, last_host_time_ns)
+        let mut out = self.last_result;
+        if total_hops > 0 {
+            out.beat_detected = agg_beat;
+            out.envelope = agg_env.max(out.envelope);
+            out.process_time_ns = agg_process_ns;
+        }
+        (total_hops, out, last_host_time_ns)
     }
 
     #[inline]

@@ -26,22 +26,28 @@ typedef struct LyreRtSnapshot {
 uint64_t lyre_mach_now_ns(void);
 uint64_t lyre_host_time_to_ns(uint64_t host_time);
 
-/* Allocate/free RT context (called off the audio thread). */
-LyreRtContext *lyre_rt_ctx_new(LyreRingBuffer *rb, uint32_t channels, uint32_t is_non_interleaved);
-void lyre_rt_ctx_set_active(LyreRtContext *ctx, uint32_t active);
-void lyre_rt_ctx_reset_stats(LyreRtContext *ctx);
-void lyre_rt_ctx_snapshot(const LyreRtContext *ctx, LyreRtSnapshot *out);
-void lyre_rt_ctx_free(LyreRtContext *ctx);
+/* Allocate/free RT context (called off the audio thread).
+ * `tap_buffer_offset` skips any preceding input buffers belonging to a duplex clock subdevice. */
+LyreRtContext * _Nullable lyre_rt_ctx_new(
+    LyreRingBuffer * _Nonnull rb,
+    uint32_t channels,
+    uint32_t is_non_interleaved,
+    uint32_t tap_buffer_offset
+);
+void lyre_rt_ctx_set_active(LyreRtContext * _Nullable ctx, uint32_t active);
+void lyre_rt_ctx_reset_stats(LyreRtContext * _Nullable ctx);
+void lyre_rt_ctx_snapshot(const LyreRtContext * _Nullable ctx, LyreRtSnapshot * _Nonnull out);
+void lyre_rt_ctx_free(LyreRtContext * _Nullable ctx);
 
 /* Pure-C real-time AudioDeviceIOProc (zero ObjC/Swift/locks/malloc). */
 OSStatus lyre_rt_ioproc(
     AudioObjectID inDevice,
-    const AudioTimeStamp *inNow,
-    const AudioBufferList *inInputData,
-    const AudioTimeStamp *inInputTime,
-    AudioBufferList *outOutputData,
-    const AudioTimeStamp *inOutputTime,
-    void *inClientData
+    const AudioTimeStamp * _Nonnull inNow,
+    const AudioBufferList * _Nonnull inInputData,
+    const AudioTimeStamp * _Nonnull inInputTime,
+    AudioBufferList * _Nonnull outOutputData,
+    const AudioTimeStamp * _Nonnull inOutputTime,
+    void * _Nullable inClientData
 );
 
 /* ---- Pure-C Core Audio Kick Emitter for live PF-05 loopback latency probe ---- */
@@ -54,26 +60,26 @@ typedef struct LyreKickEvent {
 
 typedef struct LyreEmitterContext LyreEmitterContext;
 
-LyreEmitterContext *lyre_emitter_new(
+LyreEmitterContext * _Nullable lyre_emitter_new(
     double sample_rate,
     uint32_t channels,
     uint32_t is_non_interleaved,
     double interval_sec,
     uint32_t total_kicks
 );
-void lyre_emitter_free(LyreEmitterContext *ctx);
-uint32_t lyre_emitter_is_done(const LyreEmitterContext *ctx);
+void lyre_emitter_free(LyreEmitterContext * _Nullable ctx);
+uint32_t lyre_emitter_is_done(const LyreEmitterContext * _Nullable ctx);
 /* Poll newly emitted kick timestamps off the audio thread (lock-free). */
-uint32_t lyre_emitter_pop_event(LyreEmitterContext *ctx, LyreKickEvent *out_event);
+uint32_t lyre_emitter_pop_event(LyreEmitterContext * _Nullable ctx, LyreKickEvent * _Nonnull out_event);
 
 OSStatus lyre_emitter_ioproc(
     AudioObjectID inDevice,
-    const AudioTimeStamp *inNow,
-    const AudioBufferList *inInputData,
-    const AudioTimeStamp *inInputTime,
-    AudioBufferList *outOutputData,
-    const AudioTimeStamp *inOutputTime,
-    void *inClientData
+    const AudioTimeStamp * _Nonnull inNow,
+    const AudioBufferList * _Nonnull inInputData,
+    const AudioTimeStamp * _Nonnull inInputTime,
+    AudioBufferList * _Nonnull outOutputData,
+    const AudioTimeStamp * _Nonnull inOutputTime,
+    void * _Nullable inClientData
 );
 
 #ifdef __cplusplus

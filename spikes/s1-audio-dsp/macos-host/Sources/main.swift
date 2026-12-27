@@ -264,8 +264,9 @@ final class SpikeCoordinator: NSObject, NSApplicationDelegate {
                     let envReadyNs = lyre_mach_now_ns()
                     self.totalHops += UInt64(hops)
                     self.dspComputeNsSum += res.process_time_ns
-                    if res.process_time_ns > self.dspComputeNsMax {
-                        self.dspComputeNsMax = res.process_time_ns
+                    let perHopNs = res.process_time_ns / UInt64(hops)
+                    if perHopNs > self.dspComputeNsMax {
+                        self.dspComputeNsMax = perHopNs
                     }
                     if res.beat_detected != 0 {
                         self.totalBeats += 1
@@ -308,7 +309,11 @@ final class SpikeCoordinator: NSObject, NSApplicationDelegate {
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
             for rawLine in text.split(separator: "\n") {
                 let line = String(rawLine)
                 if line.hasPrefix("KICK ") {
@@ -330,7 +335,11 @@ final class SpikeCoordinator: NSObject, NSApplicationDelegate {
         }
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            if !data.isEmpty, let text = String(data: data, encoding: .utf8) {
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if let text = String(data: data, encoding: .utf8) {
                 self?.logger.log("emitter_err: \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
             }
         }

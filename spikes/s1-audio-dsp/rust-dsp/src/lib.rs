@@ -230,4 +230,37 @@ mod tests {
         assert_eq!(out[200], 0.0);
         assert_eq!(out[255], 55.0);
     }
+
+    #[test]
+    fn multi_hop_drain_preserves_beats_and_zero_allocs() {
+        let rb = SpscRingBuffer::new(4096);
+        let mut engine = DspEngine::new(LyreDspConfig::default_for_sample_rate(48_000));
+
+        // Synthesize 2s containing a kick at t=0.5s, fed in 512-sample (2-hop) chunks
+        let sr = 48_000usize;
+        let mut samples = vec![0.0f32; sr * 2];
+        let start = sr / 2;
+        let mut phase = 0.0f32;
+        for i in 0..(sr / 7) {
+            let t = i as f32 / sr as f32;
+            let freq = 55.0 + 85.0 * (-t / 0.025).exp();
+            phase += 2.0 * std::f32::consts::PI * freq / sr as f32;
+            samples[start + i] = 0.85 * (-t / 0.09).exp() * phase.sin();
+        }
+
+        let before = assert_no_alloc::violation_count();
+        let mut beats = 0u32;
+        for (idx, chunk) in samples.chunks(512).enumerate() {
+            assert_no_alloc(|| {
+                rb.push_slice(chunk, idx as u64 * 10_666_667);
+                let (hops, res, _ts) = engine.drain_ring_buffer(&rb);
+                assert!(hops >= 1);
+                if res.beat_detected != 0 {
+                    beats += 1;
+                }
+            });
+        }
+        assert_eq!(assert_no_alloc::violation_count() - before, 0);
+        assert_eq!(beats, 1, "512-sample multi-hop drain must preserve the single kick beat");
+    }
 }

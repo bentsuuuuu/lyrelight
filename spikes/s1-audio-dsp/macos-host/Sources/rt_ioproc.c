@@ -35,6 +35,7 @@ struct LyreRtContext {
     LyreRingBuffer *rb;
     uint32_t channels;
     uint32_t is_non_interleaved;
+    uint32_t tap_buffer_offset;
     uint32_t timebase_numer;
     uint32_t timebase_denom;
 
@@ -54,7 +55,12 @@ static inline uint64_t scale_ticks_ns(uint64_t ticks, uint32_t numer, uint32_t d
     return (uint64_t)scaled;
 }
 
-LyreRtContext *lyre_rt_ctx_new(LyreRingBuffer *rb, uint32_t channels, uint32_t is_non_interleaved) {
+LyreRtContext *lyre_rt_ctx_new(
+    LyreRingBuffer *rb,
+    uint32_t channels,
+    uint32_t is_non_interleaved,
+    uint32_t tap_buffer_offset
+) {
     ensure_timebase();
     LyreRtContext *ctx = (LyreRtContext *)calloc(1, sizeof(LyreRtContext));
     if (!ctx) {
@@ -63,6 +69,7 @@ LyreRtContext *lyre_rt_ctx_new(LyreRingBuffer *rb, uint32_t channels, uint32_t i
     ctx->rb = rb;
     ctx->channels = channels > 0 ? channels : 2;
     ctx->is_non_interleaved = is_non_interleaved;
+    ctx->tap_buffer_offset = tap_buffer_offset;
     ctx->timebase_numer = g_timebase.numer;
     ctx->timebase_denom = g_timebase.denom;
     atomic_store_explicit(&ctx->active, 1, memory_order_release);
@@ -146,8 +153,13 @@ OSStatus lyre_rt_ioproc(
     uint64_t total_frames = 0;
     uint64_t total_written = 0;
 
-    if (num_buffers == 1) {
-        const AudioBuffer *ab = &inInputData->mBuffers[0];
+    /* Skip input buffers belonging to a duplex clock subdevice (e.g., BlackHole/USB interface). */
+    uint32_t start_buf = ctx->tap_buffer_offset < num_buffers ? ctx->tap_buffer_offset : 0;
+    uint32_t tap_bufs = num_buffers - start_buf;
+    const AudioBuffer *first_ab = &inInputData->mBuffers[start_buf];
+
+    if (tap_bufs == 1 || first_ab->mNumberChannels > 1) {
+        const AudioBuffer *ab = first_ab;
         if (!ab->mData || ab->mDataByteSize == 0) {
             return noErr;
         }
@@ -177,14 +189,14 @@ OSStatus lyre_rt_ioproc(
             offset += n;
         }
     } else {
-        /* Non-interleaved buffers: one AudioBuffer per channel */
-        const AudioBuffer *ab0 = &inInputData->mBuffers[0];
+        /* Non-interleaved tap buffers starting at `start_buf` */
+        const AudioBuffer *ab0 = first_ab;
         if (!ab0->mData || ab0->mDataByteSize == 0) {
             return noErr;
         }
         uint32_t frame_count = ab0->mDataByteSize / (uint32_t)sizeof(float);
         uint32_t valid_ch = 0;
-        for (uint32_t b = 0; b < num_buffers; b++) {
+        for (uint32_t b = start_buf; b < num_buffers; b++) {
             if (inInputData->mBuffers[b].mData &&
                 inInputData->mBuffers[b].mDataByteSize >= frame_count * sizeof(float)) {
                 valid_ch++;
@@ -200,7 +212,7 @@ OSStatus lyre_rt_ioproc(
             if (n > 1024) n = 1024;
             for (uint32_t i = 0; i < n; i++) {
                 float sum = 0.0f;
-                for (uint32_t b = 0; b < num_buffers; b++) {
+                for (uint32_t b = start_buf; b < num_buffers; b++) {
                     const float *ch_data = (const float *)inInputData->mBuffers[b].mData;
                     if (ch_data &&
                         inInputData->mBuffers[b].mDataByteSize >= frame_count * sizeof(float)) {

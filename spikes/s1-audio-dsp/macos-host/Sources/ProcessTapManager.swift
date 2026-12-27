@@ -68,6 +68,103 @@ enum CoreAudioHelper {
         return value as String
     }
 
+    static func getUInt32Property(
+        _ deviceID: AudioObjectID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &value)
+        return status == noErr ? value : nil
+    }
+
+    static func translateUIDToDevice(_ uid: String) -> AudioObjectID {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfUID: CFString = uid as CFString
+        var outDev = AudioObjectID(kAudioObjectUnknown)
+        var outSize = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafeMutablePointer(to: &cfUID) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &addr,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPtr,
+                &outSize,
+                &outDev
+            )
+        }
+        return status == noErr ? outDev : AudioObjectID(kAudioObjectUnknown)
+    }
+
+    /// Core Audio deadlocks inside AudioDeviceStart if an aggregate device is nested inside
+    /// another aggregate device. Unwrap aggregate/multi-output default devices to their clock subdevice.
+    static func resolveClockSubDevice(_ deviceID: AudioObjectID) -> (id: AudioObjectID, uid: String?) {
+        guard deviceID != AudioObjectID(kAudioObjectUnknown) else {
+            return (AudioObjectID(kAudioObjectUnknown), nil)
+        }
+        if let transport = getUInt32Property(deviceID, selector: kAudioDevicePropertyTransportType),
+           transport == kAudioDeviceTransportTypeAggregate {
+            if let mainUID = getDeviceStringProperty(deviceID, selector: kAudioAggregateDevicePropertyMainSubDevice),
+               !mainUID.isEmpty {
+                let subID = translateUIDToDevice(mainUID)
+                if subID != AudioObjectID(kAudioObjectUnknown) {
+                    return (subID, mainUID)
+                }
+            }
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioAggregateDevicePropertyActiveSubDeviceList,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var size: UInt32 = 0
+            if AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &size) == noErr, size > 0 {
+                let count = Int(size) / MemoryLayout<AudioObjectID>.size
+                var subs = [AudioObjectID](repeating: AudioObjectID(kAudioObjectUnknown), count: count)
+                if AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &subs) == noErr {
+                    for subID in subs where subID != AudioObjectID(kAudioObjectUnknown) {
+                        if let subUID = getDeviceStringProperty(subID, selector: kAudioDevicePropertyDeviceUID) {
+                            return (subID, subUID)
+                        }
+                    }
+                }
+            }
+        }
+        let uid = getDeviceStringProperty(deviceID, selector: kAudioDevicePropertyDeviceUID)
+        return (deviceID, uid)
+    }
+
+    static func getBufferCount(_ deviceID: AudioObjectID, scope: AudioObjectPropertyScope) -> UInt32 {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &size) == noErr, size > 0 else {
+            return 0
+        }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, raw) == noErr else {
+            return 0
+        }
+        let abl = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return UInt32(abl.count)
+    }
+
     static func getNominalSampleRate(_ deviceID: AudioObjectID) -> Double {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
@@ -293,12 +390,11 @@ final class ProcessTapManager {
 
         let tapUUID = tapDesc.uuid.uuidString
         let outDevID = CoreAudioHelper.getDefaultOutputDeviceID()
-        let outUID = outDevID != AudioObjectID(kAudioObjectUnknown)
-            ? CoreAudioHelper.getDeviceStringProperty(outDevID, selector: kAudioDevicePropertyDeviceUID)
-            : nil
         let outName = outDevID != AudioObjectID(kAudioObjectUnknown)
             ? (CoreAudioHelper.getDeviceStringProperty(outDevID, selector: kAudioObjectPropertyName) ?? "UnknownOutput")
             : "None (tap-only)"
+        let clockSub = CoreAudioHelper.resolveClockSubDevice(outDevID)
+        let outUID = clockSub.uid
 
         var aggDict: [String: Any] = [
             kAudioAggregateDeviceNameKey: "LyrelightS1TapAggregate",
@@ -349,8 +445,13 @@ final class ProcessTapManager {
         let inputFormat = CoreAudioHelper.getStreamFormat(newAggID, scope: kAudioDevicePropertyScopeInput)
         let channels = inputFormat?.mChannelsPerFrame ?? 2
         let isNonInterleaved = ((inputFormat?.mFormatFlags ?? 0) & kAudioFormatFlagIsNonInterleaved) != 0
+        let aggInBufs = CoreAudioHelper.getBufferCount(newAggID, scope: kAudioDevicePropertyScopeInput)
+        let subInBufs = (!tapOnlyFallback && clockSub.id != AudioObjectID(kAudioObjectUnknown))
+            ? CoreAudioHelper.getBufferCount(clockSub.id, scope: kAudioDevicePropertyScopeInput)
+            : 0
+        let tapBufferOffset: UInt32 = (subInBufs < aggInBufs) ? subInBufs : 0
 
-        guard let newCtx = lyre_rt_ctx_new(ringBuffer, channels, isNonInterleaved ? 1 : 0) else {
+        guard let newCtx = lyre_rt_ctx_new(ringBuffer, channels, isNonInterleaved ? 1 : 0, tapBufferOffset) else {
             AudioHardwareDestroyAggregateDevice(newAggID)
             AudioHardwareDestroyProcessTap(newTapID)
             throw NSError(
@@ -416,7 +517,7 @@ final class ProcessTapManager {
         installDeviceAliveListenerLocked()
 
         logger(
-            "tap_started tapID=\(newTapID) aggID=\(newAggID) output=\"\(outName)\" sr=\(Int(sr)) bufferFrames=\(negotiatedFrames) ch=\(channels) nonInterleaved=\(isNonInterleaved) tapOnly=\(tapOnlyFallback)"
+            "tap_started tapID=\(newTapID) aggID=\(newAggID) output=\"\(outName)\" sr=\(Int(sr)) bufferFrames=\(negotiatedFrames) ch=\(channels) nonInterleaved=\(isNonInterleaved) aggInBufs=\(aggInBufs) tapBufOffset=\(tapBufferOffset) tapOnly=\(tapOnlyFallback)"
         )
         return info
     }
@@ -549,11 +650,15 @@ final class ProcessTapManager {
         timer.setEventHandler { [weak self] in
             guard let self, self.started, !self.isSleeping, !self.isRecovering else { return }
             let snap = self.snapshotRtStats()
+            // Only treat a stall as a broken stream if callbacks had started flowing;
+            // Core Audio may keep callback_count == 0 during idle silence when nothing is playing.
             if snap.callback_count == self.lastWatchdogCallbacks {
-                self.staleTicks += 1
-                if self.staleTicks >= 3 {
-                    self.staleTicks = 0
-                    self.performRecoveryLocked(reason: "ioproc_stall_watchdog")
+                if self.lastWatchdogCallbacks > 0 {
+                    self.staleTicks += 1
+                    if self.staleTicks >= 3 {
+                        self.staleTicks = 0
+                        self.performRecoveryLocked(reason: "ioproc_stall_watchdog")
+                    }
                 }
             } else {
                 self.lastWatchdogCallbacks = snap.callback_count

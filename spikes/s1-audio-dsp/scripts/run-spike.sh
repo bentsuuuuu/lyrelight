@@ -69,7 +69,7 @@ fi
 
 if [[ "$MODE" == "offline-bench" || "$MODE" == "all" ]]; then
   echo "==> Running offline Rust DSP benchmark & Beat F-measure evaluation"
-  "$RUST_DIR/target/release/lyrelight-s1-bench" "${BENCH_ARGS[@]}" | tee "$OUT_DIR/offline-bench.txt"
+  "$RUST_DIR/target/release/lyrelight-s1-bench" ${BENCH_ARGS[@]+"${BENCH_ARGS[@]}"} | tee "$OUT_DIR/offline-bench.txt"
   if [[ "$MODE" == "offline-bench" ]]; then
     exit 0
   fi
