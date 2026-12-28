@@ -2,6 +2,8 @@
 name = "lyrelight_s3_core"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
+resolver = "3"
 description = "Spike S3 throwaway Rust lyrics provider, cache, and monotonic-clock sync engine exposed over UniFFI"
 
 [lib]

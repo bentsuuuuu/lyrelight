@@ -130,6 +130,8 @@ Overall verdict: **GO for v1.** UniFFI 0.33 works cleanly with Swift 6.4 and del
 
 ## Run Locally (HITL on Bare-Metal M2, macOS 27)
 
+Requires Rust 1.88 or newer (`uniffi` 0.33's floor). `Cargo.lock` is resolved for 1.88; if you regenerate it, keep `resolver = "3"` so Cargo picks versions that still build on that toolchain.
+
 ```bash
 git fetch origin cursor/spike-s3-lyrics-sync-f95d
 git checkout cursor/spike-s3-lyrics-sync-f95d
