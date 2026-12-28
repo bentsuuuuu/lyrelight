@@ -65,9 +65,19 @@ struct NowPlayingSample: Equatable {
     let durationMs: UInt64?
     let positionMs: Double
     let isPlaying: Bool
-    /// Midpoint monotonic timestamp `(ipcStart + ipcEnd) / 2` to halve AppleEvent RTT bias.
+    /// Midpoint of the `playerPosition` Apple Event alone, so the other property reads don't bias the timestamp.
     let observedMonotonicNs: UInt64
+    /// Whole poll: state, position, track id, plus metadata when the track changed.
     let ipcLatencyUs: UInt64
+    let positionIpcUs: UInt64
+}
+
+private struct TrackMeta {
+    let id: String
+    let artist: String
+    let title: String
+    let album: String?
+    let durationMs: UInt64?
 }
 
 struct PlayerProbeStatus {
@@ -91,6 +101,8 @@ final class ScriptingBridgePoller {
     /// Players whose TCC pre-check timed out; they are polled directly and the Apple Event itself triggers consent.
     private var directPollPlayers: Set<PlayerKind> = []
     private var lastPermission: [PlayerKind: OSStatus] = [:]
+    /// Each property read is its own Apple Event (~7 ms to Spotify on an M2), so metadata is re-read only on track change.
+    private var trackMeta: [PlayerKind: TrackMeta] = [:]
     /// Callbacks are delivered on the main queue.
     var onPermissionChange: ((PlayerKind, OSStatus) -> Void)?
     var onPromptStarted: ((PlayerKind) -> Void)?
@@ -289,36 +301,19 @@ final class ScriptingBridgePoller {
         }
         guard let app = cachedSpotify else { return nil }
         let spotify = app as SpotifyApplication
-
-        let tStart = DispatchTime.now().uptimeNanoseconds
-        guard let state = spotify.playerState,
-              state == Self.statePlaying || state == Self.statePaused,
-              let track = spotify.currentTrack,
-              let title = track.name, !title.isEmpty,
-              let artist = track.artist
-        else {
-            return nil
-        }
-        let posSec = spotify.playerPosition ?? 0.0
-        let durMs = track.duration.flatMap { $0 > 0 ? UInt64($0) : nil }
-        let album = track.album
-        let trackId = track.id ?? "\(artist)|\(title)"
-        let tEnd = DispatchTime.now().uptimeNanoseconds
-
-        let midpointNs = tStart + (tEnd >= tStart ? (tEnd - tStart) / 2 : 0)
-        let ipcUs = (tEnd >= tStart) ? (tEnd - tStart) / 1_000 : 0
-
-        return NowPlayingSample(
+        return sample(
             player: .spotify,
-            trackId: trackId,
-            artist: artist,
-            title: title,
-            album: album,
-            durationMs: durMs,
-            positionMs: max(0.0, posSec * 1000.0),
-            isPlaying: state == Self.statePlaying,
-            observedMonotonicNs: midpointNs,
-            ipcLatencyUs: ipcUs
+            playerState: { spotify.playerState },
+            playerPositionSec: { spotify.playerPosition },
+            trackId: { spotify.currentTrack?.id },
+            readMeta: { id in
+                guard let track = spotify.currentTrack,
+                      let title = track.name, !title.isEmpty,
+                      let artist = track.artist
+                else { return nil }
+                let durMs = track.duration.flatMap { $0 > 0 ? UInt64($0) : nil }
+                return TrackMeta(id: id, artist: artist, title: title, album: track.album, durationMs: durMs)
+            }
         )
     }
 
@@ -329,36 +324,59 @@ final class ScriptingBridgePoller {
         }
         guard let app = cachedMusic else { return nil }
         let music = app as MusicApplication
+        return sample(
+            player: .music,
+            playerState: { music.playerState },
+            playerPositionSec: { music.playerPosition },
+            trackId: { music.currentTrack?.persistentID },
+            readMeta: { id in
+                guard let track = music.currentTrack,
+                      let title = track.name, !title.isEmpty,
+                      let artist = track.artist
+                else { return nil }
+                let durMs = track.duration.flatMap { $0 > 0 ? UInt64(($0 * 1000.0).rounded()) : nil }
+                return TrackMeta(id: id, artist: artist, title: title, album: track.album, durationMs: durMs)
+            }
+        )
+    }
 
+    private func sample(
+        player: PlayerKind,
+        playerState: () -> Int?,
+        playerPositionSec: () -> Double?,
+        trackId: () -> String?,
+        readMeta: (String) -> TrackMeta?
+    ) -> NowPlayingSample? {
         let tStart = DispatchTime.now().uptimeNanoseconds
-        guard let state = music.playerState,
-              state == Self.statePlaying || state == Self.statePaused,
-              let track = music.currentTrack,
-              let title = track.name, !title.isEmpty,
-              let artist = track.artist
-        else {
+        guard let state = playerState(), state == Self.statePlaying || state == Self.statePaused else {
             return nil
         }
-        let posSec = music.playerPosition ?? 0.0
-        let durMs = track.duration.flatMap { $0 > 0 ? UInt64(($0 * 1000.0).rounded()) : nil }
-        let album = track.album
-        let trackId = track.persistentID ?? "\(artist)|\(title)"
+        let posStart = DispatchTime.now().uptimeNanoseconds
+        let posSec = playerPositionSec() ?? 0.0
+        let posEnd = DispatchTime.now().uptimeNanoseconds
+        guard let id = trackId(), !id.isEmpty else { return nil }
+        let meta: TrackMeta
+        if let cached = trackMeta[player], cached.id == id {
+            meta = cached
+        } else {
+            guard let fresh = readMeta(id) else { return nil }
+            trackMeta[player] = fresh
+            meta = fresh
+        }
         let tEnd = DispatchTime.now().uptimeNanoseconds
 
-        let midpointNs = tStart + (tEnd >= tStart ? (tEnd - tStart) / 2 : 0)
-        let ipcUs = (tEnd >= tStart) ? (tEnd - tStart) / 1_000 : 0
-
         return NowPlayingSample(
-            player: .music,
-            trackId: trackId,
-            artist: artist,
-            title: title,
-            album: album,
-            durationMs: durMs,
+            player: player,
+            trackId: meta.id,
+            artist: meta.artist,
+            title: meta.title,
+            album: meta.album,
+            durationMs: meta.durationMs,
             positionMs: max(0.0, posSec * 1000.0),
             isPlaying: state == Self.statePlaying,
-            observedMonotonicNs: midpointNs,
-            ipcLatencyUs: ipcUs
+            observedMonotonicNs: posStart + (posEnd - posStart) / 2,
+            ipcLatencyUs: (tEnd - tStart) / 1_000,
+            positionIpcUs: (posEnd - posStart) / 1_000
         )
     }
 }

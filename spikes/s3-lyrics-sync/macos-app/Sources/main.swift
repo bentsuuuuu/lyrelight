@@ -230,6 +230,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
     private let pollQueue = DispatchQueue(label: "lyrelight.s3.player-poll", qos: .userInitiated)
     private var livePollInFlight = false
     private var liveTickCount = 0
+    private var lastHeartbeatRes: ProcessResourceSnapshot?
 
     init(config: AppConfig, logger: SpikeLogger) {
         self.config = config
@@ -737,8 +738,8 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         vm.isPlaying = sample.isPlaying
 
         if rep.reason != .none {
-            self.logger.log(String(format: "LIVE_RESYNC player=%@ reason=%@ drift_ms=%.1f ipc_us=%llu pos_s=%.2f",
-                                   sample.player.displayName, "\(rep.reason)", rep.driftMs, sample.ipcLatencyUs, sample.positionMs / 1000.0))
+            self.logger.log(String(format: "LIVE_RESYNC player=%@ reason=%@ drift_ms=%.1f ipc_us=%llu pos_ipc_us=%llu pos_s=%.2f",
+                                   sample.player.displayName, "\(rep.reason)", rep.driftMs, sample.ipcLatencyUs, sample.positionIpcUs, sample.positionMs / 1000.0))
         }
 
         let trackKey = "\(sample.player.rawValue)|\(sample.trackId)|\(sample.artist)|\(sample.title)"
@@ -787,8 +788,16 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         if tickCount % 20 == 0 {
             let nowRes = sampleProcessResources()
             let cpu = cpuPercent(from: startRes, to: nowRes)
-            self.logger.log(String(format: "LIVE_CPU_HEARTBEAT wall_s=%.1f cpu_pct=%.2f rss_mb=%.1f ipc_us=%llu",
-                                   nowRes.wallSec - startRes.wallSec, cpu.total, nowRes.rssMB, sample.ipcLatencyUs))
+            let windowStart = lastHeartbeatRes ?? startRes
+            let windowCpu = cpuPercent(from: windowStart, to: nowRes)
+            let windowSec = max(nowRes.wallSec - windowStart.wallSec, 1e-6)
+            lastHeartbeatRes = nowRes
+            let render = renderMetrics.snapshot()
+            renderMetrics.reset()
+            let drawP95 = percentile(render.samplesUs.sorted(), 0.95)
+            self.logger.log(String(format: "LIVE_CPU_HEARTBEAT wall_s=%.1f cpu_pct=%.2f cpu_pct_window=%.2f fps=%.1f draw_p95_us=%.0f rss_mb=%.1f ipc_us=%llu pos_ipc_us=%llu",
+                                   nowRes.wallSec - startRes.wallSec, cpu.total, windowCpu.total, Double(render.frames) / windowSec, drawP95,
+                                   nowRes.rssMB, sample.ipcLatencyUs, sample.positionIpcUs))
         }
     }
 }
