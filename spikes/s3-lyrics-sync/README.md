@@ -144,7 +144,7 @@ git checkout cursor/spike-s3-lyrics-sync-f95d
 ```
 
 In `--live` mode:
-1. Grant macOS **Automation** permission when prompted for Spotify and/or Music.app.
+1. Grant macOS **Automation** permission when prompted for Spotify and/or Music.app. The prompt appears the first time each player is seen running (`LIVE_AUTOMATION ... tcc=prompting`), and the answer is logged as a later `LIVE_AUTOMATION` line. The prompt runs off the main thread, so the overlay keeps animating while it is open. When the binary is started from a shell, macOS attributes the request to the launching terminal or agent process rather than `LyrelightS3Spike`.
 2. Play an English or Thai track; observe `LIVE_FETCH_OK` (`e2e_ms`, `provider`, `timing`) and the click-through bottom-center karaoke overlay.
 3. Scrub forward/backward, pause, and resume; confirm `LIVE_RESYNC` snaps within `<= 500 ms` and overlay clicks pass through cleanly.
 4. Check `LIVE_CPU_HEARTBEAT` (`cpu_pct`, `rss_mb`, `ipc_us`) in `/tmp/lyrelight-s3-artifacts/app.log`.

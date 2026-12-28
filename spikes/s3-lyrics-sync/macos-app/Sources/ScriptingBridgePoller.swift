@@ -88,8 +88,10 @@ final class ScriptingBridgePoller {
     private var cachedSpotify: SBApplication?
     private var cachedMusic: SBApplication?
     private var promptedPlayers: Set<PlayerKind> = []
+    private var pendingPrompts: Set<PlayerKind> = []
     private var lastPermission: [PlayerKind: OSStatus] = [:]
     var onPermissionChange: ((PlayerKind, OSStatus) -> Void)?
+    var onPromptStarted: ((PlayerKind) -> Void)?
 
     static func isRunning(_ player: PlayerKind) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: player.rawValue).isEmpty
@@ -181,19 +183,28 @@ final class ScriptingBridgePoller {
     /// Prefers an actively playing player; checks Spotify then Music.app.
     /// With `promptForAutomation`, each player gets the Automation TCC prompt once, the first time it is seen running,
     /// so a player launched after the spike starts still gets prompted.
+    /// The prompting call blocks until the user answers, and TCC also blocks non-prompting checks for that
+    /// target while the prompt is open, so the prompt runs off the main thread and the player is skipped
+    /// until it returns. Must be called on the main thread.
     func pollActivePlayer(promptForAutomation: Bool = false) -> NowPlayingSample? {
         var pausedFallback: NowPlayingSample?
         for player in PlayerKind.allCases {
             guard Self.isRunning(player) else { continue }
-            let shouldAsk = promptForAutomation && !promptedPlayers.contains(player)
-            if shouldAsk {
+            if promptForAutomation && !promptedPlayers.contains(player) {
                 promptedPlayers.insert(player)
+                pendingPrompts.insert(player)
+                onPromptStarted?(player)
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let status = Self.checkAutomationPermission(for: player, askUserIfNeeded: true)
+                    DispatchQueue.main.async {
+                        self?.pendingPrompts.remove(player)
+                        self?.recordPermission(status, for: player)
+                    }
+                }
             }
-            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: shouldAsk)
-            if lastPermission[player] != perm {
-                lastPermission[player] = perm
-                onPermissionChange?(player, perm)
-            }
+            guard !pendingPrompts.contains(player) else { continue }
+            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: false)
+            recordPermission(perm, for: player)
             guard perm == noErr else { continue }
             if let sample = poll(player: player) {
                 if sample.isPlaying {
@@ -205,6 +216,12 @@ final class ScriptingBridgePoller {
             }
         }
         return pausedFallback
+    }
+
+    private func recordPermission(_ status: OSStatus, for player: PlayerKind) {
+        guard lastPermission[player] != status else { return }
+        lastPermission[player] = status
+        onPermissionChange?(player, status)
     }
 
     func poll(player: PlayerKind) -> NowPlayingSample? {

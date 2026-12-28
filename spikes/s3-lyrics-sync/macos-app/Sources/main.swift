@@ -237,7 +237,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
 
         switch config.mode {
         case .probePlayers:
-            runPlayerProbe()
+            runPlayerProbe(askAutomation: config.askAutomation)
             NSApp.terminate(nil)
         case .bench:
             runFullBenchmark()
@@ -273,9 +273,9 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         logger.log("overlay_ready frame=\(NSStringFromRect(panel.frame)) ignoresMouseEvents=\(panel.ignoresMouseEvents) level=\(panel.level.rawValue) sharingType=\(panel.sharingType.rawValue)")
     }
 
-    private func runPlayerProbe() {
-        logger.log("=== ScriptingBridge Player Probe (askAutomation=\(config.askAutomation)) ===")
-        for status in poller.probeAll(askUserIfNeeded: config.askAutomation) {
+    private func runPlayerProbe(askAutomation: Bool) {
+        logger.log("=== ScriptingBridge Player Probe (askAutomation=\(askAutomation)) ===")
+        for status in poller.probeAll(askUserIfNeeded: askAutomation) {
             let ipc = status.ipcLatencyUs.map { "\($0) us" } ?? "n/a"
             logger.log("player=\(status.player.displayName) bundle=\(status.player.rawValue) running=\(status.isRunning) tcc=\(status.automationDescription) ipc=\(ipc) info=\(status.sampleSummary)")
         }
@@ -289,7 +289,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        runPlayerProbe()
+        runPlayerProbe(askAutomation: config.askAutomation)
 
         logger.log("=== 1. PF-06: End-to-End Swift -> UniFFI -> Rust Lyrics Latency ===")
         try? coordinator.clearAllCaches()
@@ -665,7 +665,8 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         setupOverlayWindow()
         guard let vm = viewModel else { return }
 
-        runPlayerProbe()
+        // The poll loop prompts off the main thread; a prompting probe here would freeze the overlay.
+        runPlayerProbe(askAutomation: false)
         logger.log("live_mode_started poll_ms=\(config.pollIntervalMs) hint=\"Play a track in Spotify or Music.app; seek/pause/resume to observe FR-PB-06 resync\"")
 
         poller.onPermissionChange = { [weak self] player, status in
@@ -674,6 +675,10 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             if status != noErr {
                 vm.statusLine = "\(player.displayName): \(desc)"
             }
+        }
+        poller.onPromptStarted = { [weak self] player in
+            self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=prompting (waiting for user)")
+            vm.statusLine = "\(player.displayName): waiting for Automation permission"
         }
 
         let startRes = sampleProcessResources()
