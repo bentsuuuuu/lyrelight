@@ -668,6 +668,14 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         runPlayerProbe()
         logger.log("live_mode_started poll_ms=\(config.pollIntervalMs) hint=\"Play a track in Spotify or Music.app; seek/pause/resume to observe FR-PB-06 resync\"")
 
+        poller.onPermissionChange = { [weak self] player, status in
+            let desc = ScriptingBridgePoller.describeOSStatus(status)
+            self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=\(desc)")
+            if status != noErr {
+                vm.statusLine = "\(player.displayName): \(desc)"
+            }
+        }
+
         let startRes = sampleProcessResources()
         var tickCount = 0
 
@@ -676,8 +684,8 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             tickCount += 1
 
-            guard let sample = self.poller.pollActivePlayer(askUserIfNeeded: tickCount == 1) else {
-                if vm.isPlaying {
+            guard let sample = self.poller.pollActivePlayer(promptForAutomation: self.config.askAutomation) else {
+                if vm.isPlaying || vm.statusLine.isEmpty {
                     vm.isPlaying = false
                     vm.statusLine = "No active Spotify / Music.app playback detected"
                 }

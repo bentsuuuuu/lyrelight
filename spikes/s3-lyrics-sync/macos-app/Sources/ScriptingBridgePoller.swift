@@ -87,6 +87,9 @@ final class ScriptingBridgePoller {
 
     private var cachedSpotify: SBApplication?
     private var cachedMusic: SBApplication?
+    private var promptedPlayers: Set<PlayerKind> = []
+    private var lastPermission: [PlayerKind: OSStatus] = [:]
+    var onPermissionChange: ((PlayerKind, OSStatus) -> Void)?
 
     static func isRunning(_ player: PlayerKind) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: player.rawValue).isEmpty
@@ -176,11 +179,21 @@ final class ScriptingBridgePoller {
 
     /// Poll whichever supported player is actively playing (or paused with a loaded track).
     /// Prefers an actively playing player; checks Spotify then Music.app.
-    func pollActivePlayer(askUserIfNeeded: Bool = false) -> NowPlayingSample? {
+    /// With `promptForAutomation`, each player gets the Automation TCC prompt once, the first time it is seen running,
+    /// so a player launched after the spike starts still gets prompted.
+    func pollActivePlayer(promptForAutomation: Bool = false) -> NowPlayingSample? {
         var pausedFallback: NowPlayingSample?
         for player in PlayerKind.allCases {
             guard Self.isRunning(player) else { continue }
-            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: askUserIfNeeded)
+            let shouldAsk = promptForAutomation && !promptedPlayers.contains(player)
+            if shouldAsk {
+                promptedPlayers.insert(player)
+            }
+            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: shouldAsk)
+            if lastPermission[player] != perm {
+                lastPermission[player] = perm
+                onPermissionChange?(player, perm)
+            }
             guard perm == noErr else { continue }
             if let sample = poll(player: player) {
                 if sample.isPlaying {
