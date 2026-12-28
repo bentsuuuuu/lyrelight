@@ -32,6 +32,7 @@ Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issu
 
 - **FR-LD-08**: PASS. `ScreenCaptureKit` edge diff `46.79 -> 0.03`, `screencapture` `46.82 -> 0.09`, shareable `CGWindowList` windows `2 -> 0`.
 - **Fullscreen & Spaces**: PASS (`edgeLuma = 112.4`, non-activating, click-through, still visible after leaving fullscreen).
+- **HITL visual judgment**: the owner judged both G1 Pulse and G8 Aurora as looking good on both displays (2026-12-28).
 - **CPU encode** p50 is `0.08–0.11 ms`. p95 is `0.2–4.6 ms` and one G8 `0.5×` frame hit `66 ms`. These spikes come from `nextDrawable()` waits on the main thread, not from encode work.
 - **Frame rate**: with `--fps 60`, `CADisplayLink` cannot hit 60 Hz exactly on 100 Hz and 75 Hz panels. The total of 125 frames/s fits 50 Hz + 75 Hz (shown as `62.5 FPS/disp`). Frame-interval stats are pooled across both displays, so use the GPU and encode times as frame time.
 
