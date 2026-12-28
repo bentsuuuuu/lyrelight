@@ -173,6 +173,8 @@ final class ScriptingBridgePoller {
                 checked = Self.checkAutomationPermission(for: player, askUserIfNeeded: true, timeout: Self.consentPromptTimeout)
             }
             guard let perm = checked else {
+                self.directPollPlayers.insert(player)
+                self.notify { $0.onPermissionCheckTimedOut?(player) }
                 return PlayerProbeStatus(
                     player: player,
                     isRunning: true,

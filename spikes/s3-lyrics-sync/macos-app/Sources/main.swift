@@ -689,6 +689,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         }
         poller.onPermissionCheckTimedOut = { [weak self] player in
             self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=check_timed_out (AEDeterminePermissionToAutomateTarget blocked > \(ScriptingBridgePoller.permissionCheckTimeout) s; polling directly, the Apple Event triggers consent)")
+            vm.statusLine = "\(player.displayName): waiting for Automation permission"
         }
 
         let livePoller = poller
