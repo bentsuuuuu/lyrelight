@@ -25,7 +25,19 @@ Click-Through Tight-Capsule NSPanel (ignoresMouseEvents=true, LSUIElement=true, 
         • Per-word KaraokeWordAttribute runs, mid-word fractional clip, Thai tone marks unclipped
 ```
 
-## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — see the M2 live run below)
+## Verdict
+
+Spike S3 answers [issue #8](https://github.com/bentsuuuuu/lyrelight/issues/8). Instrumented numbers are from the macOS 26.6.2 VM; the bare-metal M2 run below confirms live Spotify polling, cache hits, seek/pause/resume, and that the highlight matched the singing.
+
+| Check | Verdict |
+| --- | --- |
+| PF-04 word-sync | **MET.** VM overlay p95 4.45–4.90 ms. On the M2, Spotify position reads add at most ~8 ms p95 of timestamp uncertainty, and the highlight matched the vocals on word-timed tracks |
+| PF-06 lyrics latency | **MET.** VM cache hits are sub-millisecond. M2: LRCLIB 296–1210 ms, RAM cache 2.2 ms, disk cache 66 ms |
+| FR-PB-06 resync | **MET** with a 500 ms poll. Seek, pause, and resume were each detected within one poll on the M2 |
+| CPU with Lyrics alone | Measured, budget not locked. M2 at `--fps 30`: about 6% with no lyrics on screen and about 12% while singing. Final PF-01 belongs to [issue #14](https://github.com/bentsuuuuu/lyrelight/issues/14) |
+| UniFFI 0.33 | **GO.** Six friction items are listed below. Also: `AEDeterminePermissionToAutomateTarget` hung on the M2, so production must not call it on the main thread |
+
+## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM)
 
 | Check | Target | Measured (macOS 26.6.2 Cloud VM, `VirtualMac2,1`) | Status |
 | --- | --- | --- | --- |
@@ -44,10 +56,10 @@ An 11-minute `--live --poll-ms 500` run against Spotify played four Japanese tra
 | --- | --- | --- |
 | Automation pre-check | `AEDeterminePermissionToAutomateTarget` hung on every run, even with `askUserIfNeeded: false`; the 2 s timeout plus direct Apple Event polling worked | Production code must never call it on the main thread; treat a timeout as "unknown" and let the first Apple Event raise consent |
 | Spotify IPC per poll | Whole poll (state + position + track id) **30.5 ms p50 / 34.6 ms p95**; `playerPosition` alone **11.4 ms p50 / 16.5 ms p95**; track change with metadata ~90–99 ms; one spike of 250 ms | Each Spotify property read is a ~10 ms Apple Event, so the first version (8 reads, 56–66 ms) was cut to 3 reads. Position-timestamp uncertainty is ≤ half the position read: **~8 ms p95** |
-| Live drift (sync engine vs Spotify) | Drift above the 15 ms deadband only 13 times in 11 min: 15–48 ms in the ~3 s after a track change (converging over 3 polls), 22–34 ms otherwise (the 34 ms one during the 250 ms IPC spike) | Steady-state drift stays under 15 ms; PF-04 against the audio itself still needs a visual check |
+| Live drift (sync engine vs Spotify) | Drift above the 15 ms deadband only 13 times in 11 min: 15–48 ms in the ~3 s after a track change (converging over 3 polls), 22–34 ms otherwise (the 34 ms one during the 250 ms IPC spike) | Steady-state drift stays under 15 ms. On word-timed tracks the listener reported the highlight matched the singing |
 | PF-06 network (cold LRCLIB, Thailand) | 1210, 885, 726, 793, 401 ms | Slower than the VM (288 ms cold) because of distance to LRCLIB; cache hits not yet exercised on M2 |
 | PF-06 cache (later M2 runs) | RAM `cache-memory` **2.21 ms**; disk `cache-disk` **66.13 ms**; LRCLIB miss `NotFound` for one track | Disk hit is slower than the VM (0.24 ms) but still well under a frame budget for appearance; RAM hit is the fast path |
-| FR-PB-06 | Pause and resume each detected and snapped once (`pause` drift −683 ms, `resume` +1071 ms); manual seeks snapped within one poll. After a seek to the start of a track, drift corrections of 20–100 ms lasted ~2.5 s before falling under the 15 ms deadband | Seek/pause/resume detection works. Settling after a seek-to-start is slower than the VM sim and should be checked visually |
+| FR-PB-06 | Pause and resume each detected and snapped once (`pause` drift −683 ms, `resume` +1071 ms); manual seeks snapped within one poll. After a seek to the start of a track, drift corrections of 20–100 ms lasted ~2.5 s before falling under the 15 ms deadband | Detection works. The listener reported the highlight matched the singing; settling after seek-to-start was not flagged |
 | CPU (Lyrics alone) | Uncapped: **CPU ≈ 3.5% + 0.24% × fps**. With `--fps 30`: idle (0 fps) **5.7%** mean, active (~30 fps) **11.8%** mean / **12.8%** p95. With `--fps 30 --no-glow`: active **10.7%** mean / **11.7%** p95 | `--fps 30` caps the 50–74 fps spikes. Turning glow off saves about 1 point of CPU. Renderer `draw` p95 stays 0.2–0.8 ms, so most cost is SwiftUI layout and compositing |
 
 ---
