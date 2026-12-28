@@ -33,8 +33,21 @@ struct PercentileStats: Codable {
     }
 }
 
+/// One combination of ticket #24 levers to benchmark.
+struct PhaseVariant {
+    let label: String
+    let driver: FrameDriver
+    let fps: Int
+    let leanEncode: Bool
+    let skipEpsilon: Float
+}
+
 struct PhaseResult: Codable {
     let name: String
+    let variant: String
+    let driver: String
+    let leanEncode: Bool
+    let skipEpsilon: Double
     let style: String
     let geometry: String
     let renderScale: Double
@@ -48,6 +61,8 @@ struct PhaseResult: Codable {
     let callbacksFired: Int
     let commandBuffersSubmitted: Int
     let drawableTimeouts: Int
+    let framesSkipped: Int
+    let callbacksPerSecond: Double
     let effectiveFPSPerDisplay: Double
     let cpuEncodeMs: PercentileStats
     let gpuExecMs: PercentileStats
@@ -145,6 +160,11 @@ final class BenchmarkRunner {
         let outDir = URL(fileURLWithPath: config.artifactsDir)
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
+        if config.pf02Matrix {
+            runPF02Matrix(outDir: outDir)
+            return
+        }
+
         var phases: [PhaseResult] = []
         var screenShareResults: [CaptureDiffResult] = []
         var fullscreenResult: FullscreenCheckResult? = nil
@@ -229,6 +249,118 @@ final class BenchmarkRunner {
         )
 
         writeReport(report, to: outDir)
+    }
+
+    static let pf02Variants: [PhaseVariant] = [
+        PhaseVariant(label: "S2 baseline: display-link 60Hz", driver: .displayLink, fps: 60, leanEncode: false, skipEpsilon: 0),
+        PhaseVariant(label: "display-link 60Hz lean", driver: .displayLink, fps: 60, leanEncode: true, skipEpsilon: 0),
+        PhaseVariant(label: "display-link 30Hz lean", driver: .displayLink, fps: 30, leanEncode: true, skipEpsilon: 0),
+        PhaseVariant(label: "metal-link 60Hz lean", driver: .metalLink, fps: 60, leanEncode: true, skipEpsilon: 0),
+        PhaseVariant(label: "metal-link 30Hz lean", driver: .metalLink, fps: 30, leanEncode: true, skipEpsilon: 0),
+        PhaseVariant(label: "shared-timer 30Hz lean", driver: .sharedTimer, fps: 30, leanEncode: true, skipEpsilon: 0),
+        PhaseVariant(label: "metal-link 30Hz lean skip", driver: .metalLink, fps: 30, leanEncode: true, skipEpsilon: 0.02),
+    ]
+
+    /// Ticket #24: every lever combination × {G1, G8} × {all displays, one display}, then PF-03 per driver.
+    private func runPF02Matrix(outDir: URL) {
+        panelManager.setHideFromScreenShare(config.hideFromScreenShare)
+        let allDisplays = panelManager.slots.count
+        let scopes = allDisplays > 1 ? [0, 1] : [0]
+        let styles: [(GlowStyle, ColorPalette, String)] = [(.g1Pulse, .lyrelight, "G1"), (.g8Aurora, .aurora, "G8")]
+        logger.log("=== PF-02 matrix: \(Self.pf02Variants.count) variants × \(styles.count) styles × \(scopes.count) display scopes, \(config.phaseSeconds)s each, budget \(config.budgetPercent)% ===")
+
+        var phases: [PhaseResult] = []
+        for scope in scopes {
+            panelManager.setMaxDisplays(scope)
+            for variant in Self.pf02Variants {
+                for (style, palette, short) in styles {
+                    let dispCount = panelManager.slots.count
+                    phases.append(runPhase(
+                        name: "\(variant.label) | \(short) | \(dispCount) disp",
+                        style: style,
+                        palette: palette,
+                        geometry: .borderFrame,
+                        renderScale: config.renderScale,
+                        envelope: .loud,
+                        duration: config.phaseSeconds,
+                        variant: variant
+                    ))
+                }
+            }
+        }
+
+        panelManager.setMaxDisplays(0)
+        for driver in FrameDriver.allCases {
+            phases.append(runSilentIdlePhase(duration: min(config.phaseSeconds, 6.0), detectingDriver: driver))
+        }
+
+        let report = BenchmarkReport(
+            timestamp: ISO8601DateFormatter().string(from: Date()),
+            macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            hardwareModel: sysctlString("hw.model") ?? "unknown",
+            cpuCount: ProcessInfo.processInfo.processorCount,
+            metalDeviceName: metalContext.device.name,
+            hasUnifiedMemory: metalContext.device.hasUnifiedMemory,
+            displays: collectDisplayInfos(),
+            phases: phases,
+            screenShareResults: [],
+            fullscreenResult: nil
+        )
+        writeReport(report, to: outDir)
+        writeMatrixSummary(report, to: outDir)
+    }
+
+    private func writeMatrixSummary(_ report: BenchmarkReport, to outDir: URL) {
+        let budget = config.budgetPercent
+        var lines: [String] = []
+        lines.append("=== Ticket #24: Glow CPU vs NFR-PF-02 (budget \(String(format: "%.2f", budget))% of one core) ===")
+        lines.append("Hardware: \(report.hardwareModel) (\(report.cpuCount) CPUs), \(report.macOSVersion), GPU \(report.metalDeviceName)")
+        for d in report.displays {
+            lines.append("  display [\(d.index)] \(d.pixelWidth)x\(d.pixelHeight) px maxFPS=\(d.maxFPS) simulated=\(d.isSimulated)")
+        }
+        lines.append("")
+        lines.append("Variant                         | Disp | Style |  CPU %  | CPU/disp | FPS/disp | cb/s  | skipped | GPU p50/p95 ms | Verdict")
+        lines.append(String(repeating: "-", count: 128))
+        for p in report.phases where p.style != "silent" {
+            let short = p.style == GlowStyle.g8Aurora.rawValue ? "G8" : "G1"
+            let verdict = p.processCpuPercent <= budget
+                ? "MEETS"
+                : String(format: "over by %.2f", p.processCpuPercent - budget)
+            lines.append(String(
+                format: "%@ | %4d | %@    | %6.2f%% | %7.2f%% | %8.1f | %5.1f | %7d | %5.2f / %5.2f  | %@",
+                p.variant.padding(toLength: 31, withPad: " ", startingAt: 0),
+                p.displayCount, short,
+                p.processCpuPercent, p.processCpuPercent / Double(max(1, p.displayCount)),
+                p.effectiveFPSPerDisplay, p.callbacksPerSecond, p.framesSkipped,
+                p.gpuExecMs.p50, p.gpuExecMs.p95, verdict
+            ))
+        }
+        lines.append("")
+        lines.append("--- PF-03 (≤ 0.5% CPU, no frame callback) after each driver detects silence itself ---")
+        for p in report.phases where p.style == "silent" {
+            let pass = p.processCpuPercent <= 0.5 && p.callbacksFired == 0 && p.commandBuffersSubmitted == 0
+            lines.append(String(
+                format: "%@ | CPU=%.4f%% | callbacks=%d | cmdBufs=%d | %@",
+                p.name.padding(toLength: 36, withPad: " ", startingAt: 0),
+                p.processCpuPercent, p.callbacksFired, p.commandBuffersSubmitted, pass ? "PASS" : "FAIL"
+            ))
+        }
+
+        let maxDisp = report.phases.map(\.displayCount).max() ?? 1
+        let passingAll = Dictionary(grouping: report.phases.filter { $0.style != "silent" && $0.displayCount == maxDisp }, by: \.variant)
+            .filter { _, rows in rows.allSatisfy { $0.processCpuPercent <= budget } }
+            .map(\.key)
+        lines.append("")
+        if passingAll.isEmpty {
+            lines.append("Verdict: no variant keeps both G1 and G8 within \(String(format: "%.2f", budget))% on \(maxDisp) display(s).")
+        } else {
+            let ordered = Self.pf02Variants.map(\.label).filter { passingAll.contains($0) }
+            lines.append("Verdict: within budget for both G1 and G8 on \(maxDisp) display(s): \(ordered.joined(separator: ", ")).")
+        }
+
+        let text = lines.joined(separator: "\n") + "\n"
+        try? text.write(to: outDir.appendingPathComponent("pf02-matrix.txt"), atomically: true, encoding: .utf8)
+        logger.log("\n" + text)
     }
 
     private func runFullscreenCheck(outDir: URL) -> FullscreenCheckResult {
@@ -385,6 +517,16 @@ final class BenchmarkRunner {
         panelManager.setHideFromScreenShare(origHidden)
     }
 
+    private var configVariant: PhaseVariant {
+        PhaseVariant(
+            label: "\(config.driver.rawValue) \(config.targetFPS)Hz\(config.leanEncode ? " lean" : "")",
+            driver: config.driver,
+            fps: config.targetFPS,
+            leanEncode: config.leanEncode,
+            skipEpsilon: config.skipEpsilon
+        )
+    }
+
     private func runPhase(
         name: String,
         style: GlowStyle,
@@ -392,9 +534,11 @@ final class BenchmarkRunner {
         geometry: GeometryMode,
         renderScale: CGFloat,
         envelope: EnvelopeMode,
-        duration: TimeInterval
+        duration: TimeInterval,
+        variant: PhaseVariant? = nil
     ) -> PhaseResult {
-        logger.log("=== Phase Start: \(name) duration=\(duration)s fps=\(config.targetFPS) scale=\(renderScale) displays=\(panelManager.slots.count) ===")
+        let variant = variant ?? configVariant
+        logger.log("=== Phase Start: \(name) duration=\(duration)s driver=\(variant.driver.rawValue) fps=\(variant.fps) lean=\(variant.leanEncode) skip=\(variant.skipEpsilon) scale=\(renderScale) displays=\(panelManager.slots.count) ===")
 
         envelopeGenerator.mode = envelope
         panelManager.updateSettings { s in
@@ -404,9 +548,12 @@ final class BenchmarkRunner {
             s.renderScale = renderScale
             s.notchMode = config.notchMode
             s.showNotchPill = config.showNotchPill
-            s.targetFPS = config.targetFPS
+            s.targetFPS = variant.fps
             s.intensity = config.intensity
             s.thicknessScale = config.thicknessScale
+            s.driver = variant.driver
+            s.leanEncode = variant.leanEncode
+            s.skipEpsilon = variant.skipEpsilon
         }
         panelManager.startRendering()
 
@@ -435,11 +582,15 @@ final class BenchmarkRunner {
 
         let res = PhaseResult(
             name: name,
+            variant: variant.label,
+            driver: variant.driver.rawValue,
+            leanEncode: variant.leanEncode,
+            skipEpsilon: Double(variant.skipEpsilon),
             style: style.rawValue,
             geometry: geometry.rawValue,
             renderScale: Double(renderScale),
             displayCount: displayCount,
-            targetFPS: config.targetFPS,
+            targetFPS: variant.fps,
             durationSeconds: wall,
             processCpuPercent: cpuPct,
             userCpuSeconds: dUser,
@@ -448,6 +599,8 @@ final class BenchmarkRunner {
             callbacksFired: snap.callbacksFired,
             commandBuffersSubmitted: snap.commandBuffersSubmitted,
             drawableTimeouts: snap.drawableTimeouts,
+            framesSkipped: snap.framesSkipped,
+            callbacksPerSecond: Double(snap.callbacksFired) / wall,
             effectiveFPSPerDisplay: fpsPerDisplay,
             cpuEncodeMs: PercentileStats.compute(snap.cpuEncodeSamplesMs),
             gpuExecMs: PercentileStats.compute(snapWithGpu.gpuExecSamplesMs),
@@ -456,9 +609,9 @@ final class BenchmarkRunner {
 
         logger.log(
             String(
-                format: "phase_done name=\"%@\" cpu=%.3f%% (u=%.3fs s=%.3fs) rss=%.1fMB fps/disp=%.1f cbs=%d encode_p50=%.3fms encode_p95=%.3fms gpu_p50=%.3fms gpu_p95=%.3fms",
+                format: "phase_done name=\"%@\" cpu=%.3f%% (u=%.3fs s=%.3fs) rss=%.1fMB fps/disp=%.1f cbs=%d skipped=%d encode_p50=%.3fms encode_p95=%.3fms gpu_p50=%.3fms gpu_p95=%.3fms",
                 res.name, res.processCpuPercent, res.userCpuSeconds, res.sysCpuSeconds,
-                res.rssMB, res.effectiveFPSPerDisplay, res.callbacksFired,
+                res.rssMB, res.effectiveFPSPerDisplay, res.callbacksFired, res.framesSkipped,
                 res.cpuEncodeMs.p50, res.cpuEncodeMs.p95,
                 res.gpuExecMs.p50, res.gpuExecMs.p95
             )
@@ -466,10 +619,26 @@ final class BenchmarkRunner {
         return res
     }
 
-    private func runSilentIdlePhase(duration: TimeInterval) -> PhaseResult {
-        logger.log("=== Phase Start: Silent Idle (PF-03, zero callbacks) duration=\(duration)s ===")
-        envelopeGenerator.mode = .silent
-        panelManager.enterSilentIdle()
+    /// With `detectingDriver`, that driver runs first and must notice the silence and stop itself;
+    /// without it, the idle state is entered directly (the S2 behaviour).
+    private func runSilentIdlePhase(duration: TimeInterval, detectingDriver: FrameDriver? = nil) -> PhaseResult {
+        let phaseName = detectingDriver.map { "Silent Idle (PF-03, \($0.rawValue))" } ?? "Silent Idle (PF-03)"
+        logger.log("=== Phase Start: \(phaseName) duration=\(duration)s ===")
+        if let detectingDriver {
+            envelopeGenerator.mode = .loud
+            panelManager.updateSettings { s in
+                s.driver = detectingDriver
+                s.leanEncode = true
+                s.skipEpsilon = 0
+            }
+            panelManager.startRendering()
+            RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+            envelopeGenerator.mode = .silent
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        } else {
+            envelopeGenerator.mode = .silent
+            panelManager.enterSilentIdle()
+        }
 
         // Wait 0.5s for clear frame to present and display links to finish invalidating.
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
@@ -489,7 +658,11 @@ final class BenchmarkRunner {
         let cpuPct = ((dUser + dSys) / wall) * 100.0
 
         let res = PhaseResult(
-            name: "Silent Idle (PF-03)",
+            name: phaseName,
+            variant: detectingDriver?.rawValue ?? "direct",
+            driver: (detectingDriver ?? config.driver).rawValue,
+            leanEncode: detectingDriver != nil,
+            skipEpsilon: 0,
             style: "silent",
             geometry: "none",
             renderScale: Double(config.renderScale),
@@ -503,6 +676,8 @@ final class BenchmarkRunner {
             callbacksFired: snap.callbacksFired,
             commandBuffersSubmitted: snap.commandBuffersSubmitted,
             drawableTimeouts: snap.drawableTimeouts,
+            framesSkipped: snap.framesSkipped,
+            callbacksPerSecond: Double(snap.callbacksFired) / wall,
             effectiveFPSPerDisplay: 0.0,
             cpuEncodeMs: PercentileStats.compute([]),
             gpuExecMs: PercentileStats.compute([]),

@@ -24,6 +24,9 @@ Modes:
   --interactive            Build and launch with menu-bar controls for HITL visual review (default).
   --benchmark              Run automated PF-02 (G1 Pulse & G8 Aurora), PF-03 (silent idle, 0 callbacks),
                            FR-LD-08 (screen-share exclusion), fullscreen/Spaces check, and screenshots.
+  --pf02-matrix            Ticket #24: benchmark every frame-driver / frame-rate / lean / skip combination
+                           for G1 and G8 on all displays and on one display, plus PF-03 per driver.
+                           Writes pf02-matrix.txt with a verdict against --budget (default 2.4% of one core).
 
 Options:
   --out DIR                Artifact output directory (default: /tmp/lyrelight-s2-artifacts).
@@ -38,17 +41,24 @@ Options:
   --no-fullscreen-check    Skip fullscreen Space check during --benchmark.
   --no-screenshots         Skip visual screenshot capture during --benchmark.
   --allow-screen-capture   Set sharingType=.readOnly initially (useful for recording demo videos).
+  --driver DRIVER          display-link | metal-link | shared-timer (default: display-link).
+  --lean                   Reuse the render pass descriptor and sample GPU time on every 8th frame only.
+  --skip-epsilon E         Skip frames whose envelope moved less than E since the last rendered frame.
+  --max-displays N         Only put panels on the first N displays (default: 0 = all).
+  --budget PCT             PF-02 budget for --pf02-matrix, in % of one core (default: 2.4).
 EOF
 }
 
 RUN_SCREEN_SHARE="1"
 RUN_FULLSCREEN="1"
 RUN_SCREENSHOTS="1"
+RUN_MATRIX="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --interactive) MODE="interactive"; shift ;;
     --benchmark) MODE="benchmark"; shift ;;
+    --pf02-matrix) MODE="benchmark"; RUN_MATRIX="1"; shift ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --fps) FPS="$2"; shift 2 ;;
     --phase-seconds) PHASE_SECONDS="$2"; shift 2 ;;
@@ -180,14 +190,19 @@ ARGS=(
 
 if [[ "$MODE" == "benchmark" ]]; then
   ARGS+=("--benchmark")
-  if [[ "$RUN_SCREEN_SHARE" == "1" ]]; then ARGS+=("--verify-screen-share"); fi
-  if [[ "$RUN_FULLSCREEN" == "1" ]]; then ARGS+=("--verify-fullscreen"); fi
-  if [[ "$RUN_SCREENSHOTS" == "1" ]]; then ARGS+=("--capture-screenshots"); fi
+  if [[ "$RUN_MATRIX" == "1" ]]; then
+    ARGS+=("--pf02-matrix")
+  else
+    if [[ "$RUN_SCREEN_SHARE" == "1" ]]; then ARGS+=("--verify-screen-share"); fi
+    if [[ "$RUN_FULLSCREEN" == "1" ]]; then ARGS+=("--verify-fullscreen"); fi
+    if [[ "$RUN_SCREENSHOTS" == "1" ]]; then ARGS+=("--capture-screenshots"); fi
+  fi
   if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then ARGS+=("${EXTRA_ARGS[@]}"); fi
 
   echo "==> Running Spike S2 automated benchmark (artifacts: $OUT_DIR)"
   "$APP_BIN" "${ARGS[@]}"
   echo "==> Benchmark complete. Report: $OUT_DIR/report.txt | JSON: $OUT_DIR/metrics.json"
+  if [[ "$RUN_MATRIX" == "1" ]]; then echo "    PF-02 matrix: $OUT_DIR/pf02-matrix.txt"; fi
 else
   ARGS+=("--interactive")
   if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then ARGS+=("${EXTRA_ARGS[@]}"); fi

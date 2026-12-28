@@ -18,7 +18,7 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         logger.log(
-            "app_launched pid=\(ProcessInfo.processInfo.processIdentifier) mode=\(config.mode.rawValue) style=\(config.style.rawValue) geometry=\(config.geometry.rawValue) notch=\(config.notchMode.rawValue) fps=\(config.targetFPS) hideScreenShare=\(config.hideFromScreenShare) screens=\(NSScreen.screens.count) simDisplays=\(config.simulatedDisplays)"
+            "app_launched pid=\(ProcessInfo.processInfo.processIdentifier) mode=\(config.mode.rawValue) style=\(config.style.rawValue) geometry=\(config.geometry.rawValue) notch=\(config.notchMode.rawValue) fps=\(config.targetFPS) driver=\(config.driver.rawValue) lean=\(config.leanEncode) skipEpsilon=\(config.skipEpsilon) hideScreenShare=\(config.hideFromScreenShare) screens=\(NSScreen.screens.count) simDisplays=\(config.simulatedDisplays)"
         )
 
         let metallibURL = resolveShaderResource(name: "GlowShaders", ext: "metallib")
@@ -50,7 +50,10 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             renderScale: config.renderScale,
             targetFPS: config.targetFPS,
             intensity: config.intensity,
-            thicknessScale: config.thicknessScale
+            thicknessScale: config.thicknessScale,
+            driver: config.driver,
+            leanEncode: config.leanEncode,
+            skipEpsilon: config.skipEpsilon
         )
 
         panelManager = OverlayPanelManager(
@@ -60,6 +63,7 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             windowLevel: config.windowLevel,
             hideFromScreenShare: config.hideFromScreenShare,
             simulatedDisplays: config.simulatedDisplays,
+            maxDisplays: config.maxDisplays,
             logger: logger
         )
         panelManager.rebuildPanels()
@@ -135,7 +139,7 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let linkState = panelManager.anyDisplayLinkRunning ? "ACTIVE" : "STOPPED (0 callbacks)"
         let info = NSMenuItem(
-            title: "Displays: \(panelManager.slots.count) | Link: \(linkState) | \(cpuText) | \(String(format: "%.1f", nowUsage.rssMB)) MB",
+            title: "Displays: \(panelManager.slots.count) | \(s.driver.rawValue) \(s.targetFPS) Hz | Link: \(linkState) | \(cpuText) | \(String(format: "%.1f", nowUsage.rssMB)) MB",
             action: nil,
             keyEquivalent: ""
         )
@@ -221,8 +225,30 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        // Frame driver and per-frame cost levers (ticket #24)
+        let driverHeader = NSMenuItem(title: "Frame Driver", action: nil, keyEquivalent: "")
+        driverHeader.isEnabled = false
+        menu.addItem(driverHeader)
+        for driver in FrameDriver.allCases {
+            let mi = NSMenuItem(title: "  " + driver.displayName, action: #selector(selectDriver(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = driver.rawValue
+            mi.state = (s.driver == driver) ? .on : .off
+            menu.addItem(mi)
+        }
+        let leanItem = NSMenuItem(title: "Lean Encode (reuse pass, sample GPU time)", action: #selector(toggleLean), keyEquivalent: "")
+        leanItem.target = self
+        leanItem.state = s.leanEncode ? .on : .off
+        menu.addItem(leanItem)
+        let skipItem = NSMenuItem(title: "Skip Unchanged Frames (envelope ε 0.02)", action: #selector(toggleSkip), keyEquivalent: "")
+        skipItem.target = self
+        skipItem.state = s.skipEpsilon > 0 ? .on : .off
+        menu.addItem(skipItem)
+
+        menu.addItem(.separator())
+
         // FPS options
-        for fps in [30, 60, 120] {
+        for fps in [20, 30, 60, 120] {
             let mi = NSMenuItem(title: "Target FPS: \(fps) Hz", action: #selector(selectFPS(_:)), keyEquivalent: "")
             mi.target = self
             mi.tag = fps
@@ -283,6 +309,21 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleGeometry() {
         panelManager.updateSettings { s in
             s.geometry = (s.geometry == .borderFrame) ? .fullscreen : .borderFrame
+        }
+    }
+
+    @objc private func selectDriver(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let driver = FrameDriver(rawValue: raw) else { return }
+        panelManager.updateSettings { $0.driver = driver }
+    }
+
+    @objc private func toggleLean() {
+        panelManager.updateSettings { $0.leanEncode.toggle() }
+    }
+
+    @objc private func toggleSkip() {
+        panelManager.updateSettings { s in
+            s.skipEpsilon = s.skipEpsilon > 0 ? 0 : 0.02
         }
     }
 

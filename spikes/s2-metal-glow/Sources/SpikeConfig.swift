@@ -41,6 +41,24 @@ enum GeometryMode: String, CaseIterable {
     case fullscreen = "fullscreen"
 }
 
+/// What wakes the renderer up for each frame (ticket #24 levers).
+enum FrameDriver: String, CaseIterable {
+    /// One `CADisplayLink` per display, rendering on the main thread (the S2 baseline).
+    case displayLink = "display-link"
+    /// One `CAMetalDisplayLink` per display, scheduled on a dedicated render thread.
+    case metalLink = "metal-link"
+    /// One `DispatchSourceTimer` for all displays on a background queue, not vsync-locked.
+    case sharedTimer = "shared-timer"
+
+    var displayName: String {
+        switch self {
+        case .displayLink: return "CADisplayLink per display (main thread)"
+        case .metalLink: return "CAMetalDisplayLink per display (render thread)"
+        case .sharedTimer: return "One shared timer for all displays (background queue)"
+        }
+    }
+}
+
 enum ColorPalette: String, CaseIterable {
     case lyrelight = "lyrelight"
     case aurora = "aurora"
@@ -123,6 +141,12 @@ struct SpikeConfig {
     var verifyScreenShare: Bool = false
     var verifyFullscreen: Bool = false
     var captureScreenshots: Bool = false
+    var driver: FrameDriver = .displayLink
+    var leanEncode: Bool = false
+    var skipEpsilon: Float = 0.0
+    var maxDisplays: Int = 0
+    var pf02Matrix: Bool = false
+    var budgetPercent: Double = 2.4
 
     enum RunMode: String {
         case interactive
@@ -221,6 +245,33 @@ struct SpikeConfig {
             case "--thickness" where idx + 1 < arguments.count:
                 if let parsed = Float(arguments[idx + 1]) {
                     config.thicknessScale = parsed
+                }
+                idx += 2
+            case "--driver" where idx + 1 < arguments.count:
+                if let parsed = FrameDriver(rawValue: arguments[idx + 1]) {
+                    config.driver = parsed
+                }
+                idx += 2
+            case "--lean":
+                config.leanEncode = true
+                idx += 1
+            case "--skip-epsilon" where idx + 1 < arguments.count:
+                if let parsed = Float(arguments[idx + 1]), parsed >= 0 {
+                    config.skipEpsilon = parsed
+                }
+                idx += 2
+            case "--max-displays" where idx + 1 < arguments.count:
+                if let parsed = Int(arguments[idx + 1]), parsed >= 0 {
+                    config.maxDisplays = parsed
+                }
+                idx += 2
+            case "--pf02-matrix":
+                config.mode = .benchmark
+                config.pf02Matrix = true
+                idx += 1
+            case "--budget" where idx + 1 < arguments.count:
+                if let parsed = Double(arguments[idx + 1]), parsed > 0 {
+                    config.budgetPercent = parsed
                 }
                 idx += 2
             default:

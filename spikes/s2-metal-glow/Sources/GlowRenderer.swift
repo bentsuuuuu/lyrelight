@@ -53,6 +53,7 @@ final class FrameTelemetry {
     private(set) var callbacksFired: Int = 0
     private(set) var commandBuffersSubmitted: Int = 0
     private(set) var drawableTimeouts: Int = 0
+    private(set) var framesSkipped: Int = 0
     private(set) var cpuEncodeSamplesMs: [Double] = []
     private(set) var gpuExecSamplesMs: [Double] = []
     private(set) var frameIntervalSamplesMs: [Double] = []
@@ -64,6 +65,7 @@ final class FrameTelemetry {
         callbacksFired = 0
         commandBuffersSubmitted = 0
         drawableTimeouts = 0
+        framesSkipped = 0
         cpuEncodeSamplesMs.removeAll(keepingCapacity: true)
         gpuExecSamplesMs.removeAll(keepingCapacity: true)
         frameIntervalSamplesMs.removeAll(keepingCapacity: true)
@@ -89,6 +91,12 @@ final class FrameTelemetry {
         drawableTimeouts += 1
     }
 
+    func recordSkip() {
+        lock.lock()
+        defer { lock.unlock() }
+        framesSkipped += 1
+    }
+
     func recordEncode(cpuMs: Double) {
         lock.lock()
         defer { lock.unlock() }
@@ -107,6 +115,7 @@ final class FrameTelemetry {
         let callbacksFired: Int
         let commandBuffersSubmitted: Int
         let drawableTimeouts: Int
+        let framesSkipped: Int
         let cpuEncodeSamplesMs: [Double]
         let gpuExecSamplesMs: [Double]
         let frameIntervalSamplesMs: [Double]
@@ -119,6 +128,7 @@ final class FrameTelemetry {
             callbacksFired: callbacksFired,
             commandBuffersSubmitted: commandBuffersSubmitted,
             drawableTimeouts: drawableTimeouts,
+            framesSkipped: framesSkipped,
             cpuEncodeSamplesMs: cpuEncodeSamplesMs,
             gpuExecSamplesMs: gpuExecSamplesMs,
             frameIntervalSamplesMs: frameIntervalSamplesMs
@@ -183,11 +193,374 @@ struct RenderSettings {
     var targetFPS: Int
     var intensity: Float
     var thicknessScale: Float
+    var driver: FrameDriver
+    var leanEncode: Bool
+    var skipEpsilon: Float
 }
 
-/// Layer-backed CAMetalLayer view driven by a per-display CADisplayLink.
-/// When silent, renders one transparent clear frame and invalidates the display link
-/// so literally zero callbacks run (PF-03).
+/// The AppKit-derived state a frame needs, captured on the main thread so frames can be
+/// encoded on any thread without touching `NSView` or `NSScreen`.
+struct FrameInputs {
+    var widthPt: Float
+    var heightPt: Float
+    var contentsScale: Float
+    var notch: NotchGeometry
+    var cornerRadius: Float
+    var settings: RenderSettings
+}
+
+enum TickResult {
+    case rendered
+    case skipped
+    case silent
+    case paused
+    case noDrawable
+}
+
+/// A long-lived thread with its own run loop, used to schedule `CAMetalDisplayLink`s off the main thread.
+final class RenderThread: NSObject {
+    static let shared = RenderThread()
+
+    private(set) var runLoop: RunLoop!
+    private var cfRunLoop: CFRunLoop!
+    private let ready = DispatchSemaphore(value: 0)
+
+    private override init() {
+        super.init()
+        let thread = Thread { [unowned self] in
+            self.runLoop = RunLoop.current
+            self.cfRunLoop = CFRunLoopGetCurrent()
+            RunLoop.current.add(NSMachPort(), forMode: .default)
+            self.ready.signal()
+            while true {
+                autoreleasepool {
+                    _ = RunLoop.current.run(mode: .default, before: .distantFuture)
+                }
+            }
+        }
+        thread.name = "lyrelight.glow.render"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+    }
+
+    /// Runs `block` on the render thread and waits for it. The render thread never waits on
+    /// the main thread (silence is reported with `DispatchQueue.main.async`), so this cannot deadlock.
+    func performAndWait(_ block: @escaping () -> Void) {
+        if CFRunLoopGetCurrent() === cfRunLoop {
+            block()
+            return
+        }
+        let done = DispatchSemaphore(value: 0)
+        CFRunLoopPerformBlock(cfRunLoop, CFRunLoopMode.defaultMode.rawValue) {
+            block()
+            done.signal()
+        }
+        CFRunLoopWakeUp(cfRunLoop)
+        done.wait()
+    }
+}
+
+/// One timer that ticks every display's renderer on a background queue. It is not locked to
+/// vsync, so at most one wakeup per frame is paid regardless of the number of displays.
+final class SharedFrameTimer {
+    private let queue = DispatchQueue(label: "lyrelight.glow.shared-timer", qos: .userInteractive)
+    private var timer: DispatchSourceTimer?
+
+    var isRunning: Bool { timer != nil }
+
+    func start(fps: Int, tick: @escaping (CFTimeInterval) -> Void) {
+        stop()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        let intervalNs = Int(1_000_000_000.0 / Double(max(1, fps)))
+        source.schedule(deadline: .now(), repeating: .nanoseconds(intervalNs), leeway: .milliseconds(2))
+        source.setEventHandler {
+            tick(CACurrentMediaTime())
+        }
+        source.resume()
+        timer = source
+    }
+
+    /// Returns only after any in-flight tick has finished, so the caller may render on the main thread next.
+    func stop() {
+        guard let source = timer else { return }
+        timer = nil
+        source.cancel()
+        queue.sync {}
+    }
+}
+
+/// Per-display Metal renderer. It may be ticked from the main thread (`CADisplayLink`), the render
+/// thread (`CAMetalDisplayLink`) or the shared timer queue, but only from one of them at a time:
+/// every driver is stopped synchronously before another thread renders.
+final class GlowFrameRenderer: NSObject, CAMetalDisplayLinkDelegate {
+    let metalLayer: CAMetalLayer
+    private let metalContext: SharedMetalContext
+    private let envelopeGenerator: FakeEnvelopeGenerator
+    private let telemetry: FrameTelemetry
+    private let startTime: CFTimeInterval
+
+    private let stateLock = NSLock()
+    private var inputs: FrameInputs
+    private var paused = true
+    private var metalLinkActive = false
+
+    private var metalLink: CAMetalDisplayLink?
+    private let reusablePass = MTLRenderPassDescriptor()
+    private var lastBeat: Float = -1
+    private var lastLoudness: Float = -1
+    private var lastRenderTime: CFTimeInterval = 0
+    private var frameCounter = 0
+
+    /// Called on the main thread when a tick sees silence.
+    var onSilence: (() -> Void)?
+
+    /// A skipped frame never holds the glow longer than this, so the slow colour drift keeps moving.
+    private static let maxSkipInterval: CFTimeInterval = 0.25
+    private static let leanGpuSampleEvery = 8
+
+    init(
+        metalLayer: CAMetalLayer,
+        metalContext: SharedMetalContext,
+        envelopeGenerator: FakeEnvelopeGenerator,
+        telemetry: FrameTelemetry,
+        inputs: FrameInputs,
+        startTime: CFTimeInterval
+    ) {
+        self.metalLayer = metalLayer
+        self.metalContext = metalContext
+        self.envelopeGenerator = envelopeGenerator
+        self.telemetry = telemetry
+        self.inputs = inputs
+        self.startTime = startTime
+        super.init()
+        reusablePass.colorAttachments[0].loadAction = .clear
+        reusablePass.colorAttachments[0].storeAction = .store
+        reusablePass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+    }
+
+    static func frameRateRange(fps: Int) -> CAFrameRateRange {
+        let f = Float(fps)
+        return CAFrameRateRange(minimum: min(f, 30), maximum: f, preferred: f)
+    }
+
+    func updateInputs(_ newInputs: FrameInputs) {
+        stateLock.withLock { inputs = newInputs }
+    }
+
+    func setPaused(_ value: Bool) {
+        stateLock.withLock { paused = value }
+    }
+
+    var isMetalLinkActive: Bool {
+        stateLock.withLock { metalLinkActive }
+    }
+
+    func startMetalLink(fps: Int) {
+        stateLock.withLock { metalLinkActive = true }
+        RenderThread.shared.performAndWait { [self] in
+            if let link = metalLink {
+                link.preferredFrameRateRange = Self.frameRateRange(fps: fps)
+                return
+            }
+            let link = CAMetalDisplayLink(metalLayer: metalLayer)
+            link.delegate = self
+            link.preferredFrameRateRange = Self.frameRateRange(fps: fps)
+            link.add(to: RenderThread.shared.runLoop, forMode: .default)
+            metalLink = link
+        }
+    }
+
+    func updateMetalLinkFrameRate(fps: Int) {
+        RenderThread.shared.performAndWait { [self] in
+            metalLink?.preferredFrameRateRange = Self.frameRateRange(fps: fps)
+        }
+    }
+
+    func stopMetalLink() {
+        RenderThread.shared.performAndWait { [self] in
+            metalLink?.invalidate()
+            metalLink = nil
+        }
+        stateLock.withLock { metalLinkActive = false }
+    }
+
+    func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        tick(now: CACurrentMediaTime(), providedDrawable: update.drawable)
+    }
+
+    @discardableResult
+    func tick(now: CFTimeInterval, providedDrawable: CAMetalDrawable? = nil) -> TickResult {
+        let (frameInputs, isPaused) = stateLock.withLock { (inputs, paused) }
+        if isPaused {
+            return .paused
+        }
+        let elapsed = now - startTime
+        let sample = envelopeGenerator.sample(at: elapsed)
+        if sample.isSilent {
+            setPaused(true)
+            let handler = onSilence
+            DispatchQueue.main.async { handler?() }
+            return .silent
+        }
+
+        telemetry.recordCallback(now: now)
+
+        let eps = frameInputs.settings.skipEpsilon
+        if eps > 0, lastRenderTime > 0,
+           abs(sample.beatEnvelope - lastBeat) < eps,
+           abs(sample.loudness - lastLoudness) < eps,
+           now - lastRenderTime < Self.maxSkipInterval {
+            telemetry.recordSkip()
+            return .skipped
+        }
+
+        let presented = encodeAndPresent(
+            sample: sample,
+            elapsed: elapsed,
+            inputs: frameInputs,
+            providedDrawable: providedDrawable,
+            countInTelemetry: true
+        )
+        guard presented else { return .noDrawable }
+        lastBeat = sample.beatEnvelope
+        lastLoudness = sample.loudness
+        lastRenderTime = now
+        return .rendered
+    }
+
+    func renderSingleFrame(forceNonSilent: Bool) {
+        let frameInputs = stateLock.withLock { inputs }
+        let elapsed = CACurrentMediaTime() - startTime
+        let sample = forceNonSilent
+            ? AudioEnvelopeSample(beatEnvelope: 0.85, loudness: 0.88, isSilent: false)
+            : envelopeGenerator.sample(at: elapsed)
+        _ = encodeAndPresent(
+            sample: sample,
+            elapsed: elapsed,
+            inputs: frameInputs,
+            providedDrawable: nil,
+            countInTelemetry: false
+        )
+    }
+
+    func renderClearFrame() {
+        guard let drawable = metalLayer.nextDrawable(),
+              let commandBuffer = metalContext.commandQueue.makeCommandBuffer() else {
+            return
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+            encoder.endEncoding()
+        }
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+        lastRenderTime = 0
+    }
+
+    private func encodeAndPresent(
+        sample: AudioEnvelopeSample,
+        elapsed: CFTimeInterval,
+        inputs: FrameInputs,
+        providedDrawable: CAMetalDrawable?,
+        countInTelemetry: Bool
+    ) -> Bool {
+        let encodeStart = CACurrentMediaTime()
+        let settings = inputs.settings
+        let lean = settings.leanEncode
+
+        guard let drawable = providedDrawable ?? metalLayer.nextDrawable() else {
+            if countInTelemetry {
+                telemetry.recordDrawableTimeout()
+            }
+            return false
+        }
+        guard let commandBuffer = metalContext.commandQueue.makeCommandBuffer() else {
+            return false
+        }
+
+        let paletteColors = settings.palette.colors
+        let marginPts: Float = (settings.style == .g8Aurora ? 184.0 : 168.0) * settings.thicknessScale
+
+        var uniforms = GlowUniforms(
+            viewportAndTime: SIMD4<Float>(inputs.widthPt, inputs.heightPt, inputs.contentsScale, Float(elapsed)),
+            audioAndShape: SIMD4<Float>(sample.beatEnvelope, sample.loudness, settings.intensity, inputs.cornerRadius),
+            notchParams: SIMD4<Float>(
+                Float(inputs.notch.width),
+                Float(inputs.notch.height),
+                Float(inputs.notch.cornerRadius),
+                Float(inputs.notch.fillet)
+            ),
+            modeParams: SIMD4<Float>(
+                settings.style.shaderId,
+                (settings.showNotchPill && settings.notchMode == .mock) ? 1.0 : 0.0,
+                settings.thicknessScale,
+                marginPts
+            ),
+            colorA: paletteColors.0,
+            colorB: paletteColors.1,
+            colorC: paletteColors.2
+        )
+
+        let pass: MTLRenderPassDescriptor
+        if lean {
+            pass = reusablePass
+        } else {
+            pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        }
+        pass.colorAttachments[0].texture = drawable.texture
+        let maybeEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
+        // The reused descriptor must not keep the drawable's texture alive between frames.
+        pass.colorAttachments[0].texture = nil
+        guard let encoder = maybeEncoder else {
+            return false
+        }
+
+        switch settings.geometry {
+        case .borderFrame:
+            encoder.setRenderPipelineState(metalContext.borderFramePipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 24)
+        case .fullscreen:
+            encoder.setRenderPipelineState(metalContext.fullscreenPipeline)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        encoder.endEncoding()
+
+        frameCounter &+= 1
+        // Each completed handler wakes a Metal callback thread, so lean mode only samples GPU time.
+        let sampleGpu = countInTelemetry && (!lean || frameCounter % Self.leanGpuSampleEvery == 0)
+        if sampleGpu {
+            let telemetryRef = telemetry
+            commandBuffer.addCompletedHandler { cb in
+                if cb.gpuEndTime > cb.gpuStartTime && cb.gpuStartTime > 0 {
+                    telemetryRef.recordGpu(gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1000.0)
+                }
+            }
+        }
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+
+        if countInTelemetry {
+            telemetry.recordEncode(cpuMs: (CACurrentMediaTime() - encodeStart) * 1000.0)
+        }
+        return true
+    }
+}
+
+/// Layer-backed `CAMetalLayer` host for one display. Main-thread only: it captures AppKit state into
+/// `FrameInputs` and starts or stops the frame driver the settings pick. When silent it renders one
+/// transparent clear frame and stops the driver, so zero frame callbacks run (PF-03).
 final class MetalGlowView: NSView {
     private let metalContext: SharedMetalContext
     private let envelopeGenerator: FakeEnvelopeGenerator
@@ -195,23 +568,29 @@ final class MetalGlowView: NSView {
     let displayLabel: String
 
     private var metalLayer: CAMetalLayer!
+    private(set) var renderer: GlowFrameRenderer!
     private var displayLink: CADisplayLink?
-    private var startTime: CFTimeInterval = CACurrentMediaTime()
-    private var isSilentPaused: Bool = false
+    private let startTime: CFTimeInterval = CACurrentMediaTime()
+
+    var onSilence: (() -> Void)? {
+        didSet { renderer?.onSilence = onSilence }
+    }
 
     var settings: RenderSettings {
         didSet {
             if oldValue.renderScale != settings.renderScale {
                 updateDrawableSize()
             }
+            refreshInputs()
             if oldValue.targetFPS != settings.targetFPS {
-                updateDisplayLinkFrameRate()
+                updateFrameRate()
             }
         }
     }
 
+    /// True while this view's own display link or Metal display link is scheduled.
     var isDisplayLinkRunning: Bool {
-        displayLink != nil
+        displayLink != nil || (renderer?.isMetalLinkActive ?? false)
     }
 
     init(
@@ -249,6 +628,16 @@ final class MetalGlowView: NSView {
         layer.allowsNextDrawableTimeout = true
         layer.maximumDrawableCount = 3
         self.metalLayer = layer
+        let renderer = GlowFrameRenderer(
+            metalLayer: layer,
+            metalContext: metalContext,
+            envelopeGenerator: envelopeGenerator,
+            telemetry: telemetry,
+            inputs: makeInputs(),
+            startTime: startTime
+        )
+        renderer.onSilence = onSilence
+        self.renderer = renderer
         return layer
     }
 
@@ -270,75 +659,82 @@ final class MetalGlowView: NSView {
         let widthPx = max(1, Int((bounds.width * effectiveScale).rounded()))
         let heightPx = max(1, Int((bounds.height * effectiveScale).rounded()))
         metalLayer.drawableSize = CGSize(width: widthPx, height: heightPx)
+        refreshInputs()
     }
 
     func startRendering() {
-        isSilentPaused = false
-        guard displayLink == nil else { return }
-        let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
-        configureFrameRate(on: link)
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+        guard let renderer else { return }
+        refreshInputs()
+        renderer.setPaused(false)
+        switch settings.driver {
+        case .displayLink:
+            if renderer.isMetalLinkActive { renderer.stopMetalLink() }
+            guard displayLink == nil else { return }
+            let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+            link.preferredFrameRateRange = GlowFrameRenderer.frameRateRange(fps: settings.targetFPS)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        case .metalLink:
+            invalidateDisplayLink()
+            renderer.startMetalLink(fps: settings.targetFPS)
+        case .sharedTimer:
+            invalidateDisplayLink()
+            if renderer.isMetalLinkActive { renderer.stopMetalLink() }
+        }
     }
 
-    /// Stops and invalidates the display link completely after clearing the drawable to transparent.
-    /// Guarantees zero frame callbacks fire during silence (PF-03).
+    /// Stops every driver for this view, then clears the drawable to transparent.
+    /// The shared timer must already be stopped by the panel manager.
     func enterSilentIdle() {
-        isSilentPaused = true
-        if let link = displayLink {
-            link.invalidate()
-            displayLink = nil
-        }
-        renderClearFrame()
+        stopCompletely()
+        renderer?.renderClearFrame()
     }
 
     func stopCompletely() {
-        isSilentPaused = true
-        if let link = displayLink {
-            link.invalidate()
-            displayLink = nil
-        }
+        guard let renderer else { return }
+        renderer.setPaused(true)
+        invalidateDisplayLink()
+        if renderer.isMetalLinkActive { renderer.stopMetalLink() }
     }
 
     func renderSingleFrameNow(forceNonSilent: Bool = false) {
-        let now = CACurrentMediaTime()
-        renderFrame(now: now, countInTelemetry: false, forceNonSilent: forceNonSilent)
+        refreshInputs()
+        renderer?.renderSingleFrame(forceNonSilent: forceNonSilent)
     }
 
-    private func updateDisplayLinkFrameRate() {
-        if let link = displayLink {
-            configureFrameRate(on: link)
+    private func invalidateDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func updateFrameRate() {
+        displayLink?.preferredFrameRateRange = GlowFrameRenderer.frameRateRange(fps: settings.targetFPS)
+        if let renderer, renderer.isMetalLinkActive {
+            renderer.updateMetalLinkFrameRate(fps: settings.targetFPS)
         }
-    }
-
-    private func configureFrameRate(on link: CADisplayLink) {
-        let fps = Float(settings.targetFPS)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(fps, 30), maximum: fps, preferred: fps)
     }
 
     @objc private func handleDisplayLink(_ link: CADisplayLink) {
-        if isSilentPaused {
-            link.invalidate()
-            displayLink = nil
-            return
+        if renderer.tick(now: CACurrentMediaTime()) == .paused {
+            invalidateDisplayLink()
         }
-        let now = CACurrentMediaTime()
-        let elapsed = now - startTime
-        let sample = envelopeGenerator.sample(at: elapsed)
+    }
 
-        if sample.isSilent {
-            enterSilentIdle()
-            if envelopeGenerator.mode == .cycle {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5.2) { [weak self] in
-                    guard let self, self.envelopeGenerator.mode == .cycle else { return }
-                    self.startRendering()
-                }
-            }
-            return
-        }
+    private func refreshInputs() {
+        guard let renderer else { return }
+        renderer.updateInputs(makeInputs())
+    }
 
-        telemetry.recordCallback(now: now)
-        renderFrame(now: now, countInTelemetry: true, forceNonSilent: false)
+    private func makeInputs() -> FrameInputs {
+        let hasRealNotch = (window?.screen?.safeAreaInsets.top ?? 0) > 0
+        return FrameInputs(
+            widthPt: Float(bounds.width),
+            heightPt: Float(bounds.height),
+            contentsScale: Float(metalLayer?.contentsScale ?? 2.0),
+            notch: currentNotchGeometry(),
+            cornerRadius: (settings.notchMode == .mock || hasRealNotch) ? 14.0 : 8.0,
+            settings: settings
+        )
     }
 
     private func currentNotchGeometry() -> NotchGeometry {
@@ -352,123 +748,6 @@ final class MetalGlowView: NSView {
                 return .fromScreen(screen)
             }
             return .none
-        }
-    }
-
-    private func renderClearFrame() {
-        guard let metalLayer,
-              let drawable = metalLayer.nextDrawable(),
-              let commandBuffer = metalContext.commandQueue.makeCommandBuffer() else {
-            return
-        }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
-            encoder.endEncoding()
-        }
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-    }
-
-    private func renderFrame(now: CFTimeInterval, countInTelemetry: Bool, forceNonSilent: Bool) {
-        let encodeStart = CACurrentMediaTime()
-
-        guard let metalLayer else { return }
-        guard let drawable = metalLayer.nextDrawable() else {
-            if countInTelemetry {
-                telemetry.recordDrawableTimeout()
-            }
-            return
-        }
-        guard let commandBuffer = metalContext.commandQueue.makeCommandBuffer() else {
-            return
-        }
-
-        let elapsed = now - startTime
-        let sample: AudioEnvelopeSample
-        if forceNonSilent {
-            sample = AudioEnvelopeSample(beatEnvelope: 0.85, loudness: 0.88, isSilent: false)
-        } else {
-            sample = envelopeGenerator.sample(at: elapsed)
-        }
-
-        let notch = currentNotchGeometry()
-        let cornerRadius: Float = (settings.notchMode == .mock || (window?.screen?.safeAreaInsets.top ?? 0) > 0) ? 14.0 : 8.0
-        let paletteColors = settings.palette.colors
-        let marginPts: Float = (settings.style == .g8Aurora ? 184.0 : 168.0) * settings.thicknessScale
-
-        var uniforms = GlowUniforms(
-            viewportAndTime: SIMD4<Float>(
-                Float(bounds.width),
-                Float(bounds.height),
-                Float(metalLayer.contentsScale),
-                Float(elapsed)
-            ),
-            audioAndShape: SIMD4<Float>(
-                sample.beatEnvelope,
-                sample.loudness,
-                settings.intensity,
-                cornerRadius
-            ),
-            notchParams: SIMD4<Float>(
-                Float(notch.width),
-                Float(notch.height),
-                Float(notch.cornerRadius),
-                Float(notch.fillet)
-            ),
-            modeParams: SIMD4<Float>(
-                settings.style.shaderId,
-                (settings.showNotchPill && settings.notchMode == .mock) ? 1.0 : 0.0,
-                settings.thicknessScale,
-                marginPts
-            ),
-            colorA: paletteColors.0,
-            colorB: paletteColors.1,
-            colorC: paletteColors.2
-        )
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            return
-        }
-
-        switch settings.geometry {
-        case .borderFrame:
-            encoder.setRenderPipelineState(metalContext.borderFramePipeline)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 24)
-        case .fullscreen:
-            encoder.setRenderPipelineState(metalContext.fullscreenPipeline)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        }
-        encoder.endEncoding()
-
-        if countInTelemetry {
-            let telemetryRef = self.telemetry
-            commandBuffer.addCompletedHandler { cb in
-                if cb.gpuEndTime > cb.gpuStartTime && cb.gpuStartTime > 0 {
-                    let gpuMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000.0
-                    telemetryRef.recordGpu(gpuMs: gpuMs)
-                }
-            }
-        }
-
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-
-        if countInTelemetry {
-            let encodeMs = (CACurrentMediaTime() - encodeStart) * 1000.0
-            telemetry.recordEncode(cpuMs: encodeMs)
         }
     }
 }
