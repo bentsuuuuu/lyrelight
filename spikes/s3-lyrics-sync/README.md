@@ -25,7 +25,7 @@ Click-Through Tight-Capsule NSPanel (ignoresMouseEvents=true, LSUIElement=true, 
         • Per-word KaraokeWordAttribute runs, mid-word fractional clip, Thai tone marks unclipped
 ```
 
-## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — Bare-Metal M2 HITL Pending)
+## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — see the M2 live run below)
 
 | Check | Target | Measured (macOS 26.6.2 Cloud VM, `VirtualMac2,1`) | Status |
 | --- | --- | --- | --- |
@@ -35,6 +35,19 @@ Click-Through Tight-Capsule NSPanel (ignoresMouseEvents=true, LSUIElement=true, 
 | **FR-PB-06: Resync (seek / pause / resume)** | Fast resync | Engine snap **`< 1 µs` (`0.000 ms` err)**; live overlay detect-to-snap bounded by 1 poll interval — **500 ms poll**: seek `233–401 ms`, pause `122–188 ms`, resume `390–484 ms` (post-resync err `0.00–4.90 ms`) | **MET (recommend 500 ms poll)** |
 | **CPU & Memory (Lyrics alone)** | Lyrics CPU budget (PF-01) | **4.14–6.61%** active on paravirtualized VM GPU (`960×175` tight capsule; down 53% from `8.83%` full-screen baseline), **0.10–0.47%** paused, **49.8–52.4 MB** RSS | **Needs bare-metal M2 GPU check** (lock final PF-01 in [issue #14](https://github.com/bentsuuuuu/lyrelight/issues/14)) |
 | **UniFFI 0.33 (Rust → Swift)** | Low friction | Compiles cleanly with **`-swift-version 6 -warnings-as-errors`** (`8.58 µs` per-frame FFI); 6 manageable build/packaging friction items documented below | **GO for v1** |
+
+## Bare-Metal M2 Live Run (Mac mini M2, Spotify, 2026-12-28)
+
+An 11-minute `--live --poll-ms 500` run against Spotify played four Japanese tracks; three had LRCLIB word timing (`wordExact`) and one was line-timed (`lineEstimated`).
+
+| Check | Measured on M2 | Reading |
+| --- | --- | --- |
+| Automation pre-check | `AEDeterminePermissionToAutomateTarget` hung on every run, even with `askUserIfNeeded: false`; the 2 s timeout plus direct Apple Event polling worked | Production code must never call it on the main thread; treat a timeout as "unknown" and let the first Apple Event raise consent |
+| Spotify IPC per poll | Whole poll (state + position + track id) **30.5 ms p50 / 34.6 ms p95**; `playerPosition` alone **11.4 ms p50 / 16.5 ms p95**; track change with metadata ~90–99 ms; one spike of 250 ms | Each Spotify property read is a ~10 ms Apple Event, so the first version (8 reads, 56–66 ms) was cut to 3 reads. Position-timestamp uncertainty is ≤ half the position read: **~8 ms p95** |
+| Live drift (sync engine vs Spotify) | Drift above the 15 ms deadband only 13 times in 11 min: 15–48 ms in the ~3 s after a track change (converging over 3 polls), 22–34 ms otherwise (the 34 ms one during the 250 ms IPC spike) | Steady-state drift stays under 15 ms; PF-04 against the audio itself still needs a visual check |
+| PF-06 network (cold LRCLIB, Thailand) | 1210, 885, 726, 793, 401 ms | Slower than the VM (288 ms cold) because of distance to LRCLIB; cache hits not yet exercised on M2 |
+| FR-PB-06 | Track changes detected as seeks within one poll; manual seek detected within one poll (first run) | Pause/resume not yet exercised on M2 |
+| CPU (Lyrics alone, glow on) | **CPU ≈ 3.5% + 0.24% × fps** (r² 0.90 over 67 ten-second windows); 4.2% at 0 fps, ~10% at 30 fps, 16–19% at 50–74 fps; 11.2% mean; RSS 35–84 MB | Cost is per redraw, and redraws only happen while a word is filling, so dense lyrics run near the display rate. Renderer `draw` p95 is only 0.2–1.0 ms, so most per-frame cost is SwiftUI layout and compositing outside the renderer |
 
 ---
 
