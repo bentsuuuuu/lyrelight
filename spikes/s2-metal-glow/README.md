@@ -36,6 +36,19 @@ Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issu
 - **CPU encode** p50 is `0.08–0.11 ms`. p95 is `0.2–4.6 ms` and one G8 `0.5×` frame hit `66 ms`. These spikes come from `nextDrawable()` waits on the main thread, not from encode work.
 - **Frame rate**: with `--fps 60`, `CADisplayLink` cannot hit 60 Hz exactly on 100 Hz and 75 Hz panels. The total of 125 frames/s fits 50 Hz + 75 Hz (shown as `62.5 FPS/disp`). Frame-interval stats are pooled across both displays, so use the GPU and encode times as frame time.
 
+### Verdict against the SRS
+
+| Requirement | Budget | M2 measured (two displays) | Status |
+| --- | --- | --- | --- |
+| **NFR-PF-02** Glow alone, G1 Pulse | ≤ 3% CPU on M1, about **2.4%** on M2 (map rig rule: about 20% tighter) | **7.45%** (`6.85%` at `0.5×`) | **NOT MET** |
+| **NFR-PF-02** Glow alone, G8 Aurora | same | **7.35%** (`6.85%` at `0.5×`) | **NOT MET** |
+| **NFR-PF-03** no music playing | ≤ 0.5% CPU, no frame callback | **0.0056%**, `0` callbacks | **MET** |
+| **FR-LD-08** hidden in screen sharing | `sharingType = .none` | edge diff `0.03` / `0.09` | **MET** |
+| Fullscreen apps and Spaces | stays above, click-through | `edgeLuma = 112.4` | **MET** |
+| Visual quality | HITL | owner: both look good | **MET** |
+
+Even split per display (about 3.7% each), one display would still be over both the 3% M1 figure and the 2.4% M2 budget.
+
 ### What the M2 numbers say
 
 1. **CPU does not depend on the shader.** G1 and G8 both cost about 7.4% of a core, and `0.5×` scale saves only about 0.5 points. CPU cost comes from the per-frame display-link and submission work across two displays. Lowering the frame rate or the number of display links is what reduces CPU, not cheaper shaders.
@@ -46,12 +59,12 @@ Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issu
 
 | Check | Requirement | Measured (macOS 26.6.2 Cloud VM, 60 Hz) | Status |
 | --- | --- | --- | --- |
-| **G1 Pulse CPU & Frame Time** | PF-02 (v1 default) | **2.93%** CPU (1 disp) / **4.62%** CPU (2 sim disp), **0.85 ms** GPU p50 (`1.03 ms` p95), **0.18 ms** CPU encode p50, **37.1 MB** RSS, locked **60.0 FPS** | **PASS on VM; M2 dual-display HITL pending** |
-| **G8 Aurora CPU & Frame Time** | PF-02 (heaviest shader, #12) | **3.88%** CPU (1 disp) / **4.84%** CPU (2 sim disp), **1.52 ms** GPU p50 (`1.61 ms` p95), **0.10 ms** CPU encode p50 (`1.11 ms` GPU p95 at `--render-scale 0.5`), **37.2 MB** RSS, locked **60.0 FPS** | **PASS on VM; M2 dual-display HITL pending** |
+| **G1 Pulse CPU & Frame Time** | PF-02 (v1 default) | **2.93%** CPU (1 disp) / **4.62%** CPU (2 sim disp), **0.85 ms** GPU p50 (`1.03 ms` p95), **0.18 ms** CPU encode p50, **37.1 MB** RSS, locked **60.0 FPS** | **Under 3% on one VM display only; M2 dual-display NOT MET (see above)** |
+| **G8 Aurora CPU & Frame Time** | PF-02 (heaviest shader, #12) | **3.88%** CPU (1 disp) / **4.84%** CPU (2 sim disp), **1.52 ms** GPU p50 (`1.61 ms` p95), **0.10 ms** CPU encode p50 (`1.11 ms` GPU p95 at `--render-scale 0.5`), **37.2 MB** RSS, locked **60.0 FPS** | **Over 3% even on the VM; M2 dual-display NOT MET (see above)** |
 | **Silent Idle CPU** | PF-03 (no frame callback) | **0.006%–0.01%** CPU (`0.0003s` user / `0.0003s` sys over 10 s), **`0` callbacks**, **`0` command buffers**, `CADisplayLink` invalidated | **PASS** |
 | **Fullscreen Apps & Spaces** | Above fullscreen + Spaces | **PASS** — panel stayed visible (`isVisible=Y`, `isOnActiveSpace=Y`) above native fullscreen Space and after returning to Desktop, non-activating (`NSApp.isActive=N`), click-through (`ignoresMouseEvents=Y`), edge luma `73.5` over `~23` dark fullscreen app | **PASS** |
 | **Hidden During Screen Sharing** | FR-LD-08 (`sharingType = .none`) | **PASS** — `ScreenCaptureKit` & `screencapture` edge diff dropped from `42.65` (`.readOnly` control) to **`0.03`** (`.none` protected); `CGWindowList` shareable count `1 -> 0` | **PASS** |
-| **Mocked Notch & Visual Quality** | HITL judgment | Verified via screenshots on macOS 26.6.2 VM (smooth bezel + notch fillets, clean G1 halo & translucent G8 aurora curtains); **human review on M2 + both external displays still required** | **VM verified; HITL pending** |
+| **Mocked Notch & Visual Quality** | HITL judgment | Verified via screenshots on macOS 26.6.2 VM (smooth bezel + notch fillets, clean G1 halo & translucent G8 aurora curtains); owner approved both shaders on M2 + both external displays (2026-12-28) | **PASS** |
 
 ---
 
