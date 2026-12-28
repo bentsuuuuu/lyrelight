@@ -16,19 +16,44 @@ System Audio (any app)
        -> causal 1-hop peak picker + low-latency envelope follower (5 ms attack / 160 ms release)
 ```
 
-## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — Bare-Metal M2 HITL Pending)
+## Verdict (bare-metal M2, macOS 27.2)
 
-| Check | SRS Target | M2 Target (~20% tighter) | Measured (macOS 26.6.2 Cloud VM, `BlackHole 2ch`) | Status |
+Measured on the reference rig: Mac mini M2 (`Mac14,3`, 8 cores, 16 GB), macOS 27.2 (`26B123`), ad-hoc signed app with System Audio Recording granted.
+
+| Check | SRS target | M2 target (~20% tighter) | Measured on M2 | Status |
 | --- | --- | --- | --- | --- |
-| **PF-05: Audio-to-envelope latency** | `<= 50 ms` (audio-to-light) | `<= 40 ms` (audio-to-light) | **54.08–54.33 ms p50 / 55.78–56.34 ms p95** (128–256 frames) | **NOT MET on VM** (requires bare-metal M2 check — see root cause below) |
-| **CPU usage** | Glow budget (PF-02) | -20% | **0.73%–0.87%** total process CPU (`0.082%` pure DSP single-core), **35.2–35.5 MB** RSS | **MET (wide margin)** |
-| **Beat F-measure** | Labelled set | — | **0.989** macro F1@±70ms on 8 bass-driven tracks (`0.921` across all 10 incl. 2 stress edges); **20/20 (100%)** live `afplay` & **12/12 (100%)** emitter | **MET on bass-driven; SRS edge gaps documented** |
-| **PF-08: RT safety (`assert_no_alloc`)** | Zero alloc / lock / ObjC in IOProc | Zero | **0 violations** (armed in `--release`; self-check caught `2` intentional allocs); pure-C IOProc **0.55–1.52 µs** avg (`<= 24.9 µs` max); **0** dropped frames | **MET** |
-| **RL-02: Device switch & sleep recovery** | Auto-recover | Auto-recover | **PASS** on 2/2 live output-device switches (**144–150 ms** rebuild, **160–163 ms** to first live callback, continuous beats); sleep/wake needs bare-metal HITL | **MET (device switch); HITL pending for sleep/wake** |
+| **PF-05: audio-to-envelope latency** | `<= 50 ms` audio-to-light | `<= 40 ms` audio-to-light | Envelope `>= 0.40`: **8.04 ms p50 / 9.06 ms p95** (256 frames), **9.14 / 9.98 ms** (128 frames). Discrete beat trigger: **17.1–18.6 ms p50 / 18.1–19.3 ms p95** | **MET** |
+| **CPU usage** | Glow budget (PF-02) | -20% | **1.7–2.2%** total process CPU (one core), RSS **34–62 MB** | **MET** |
+| **Beat F-measure** | Labelled set | — | Offline: **0.989** macro F1@±70 ms on 8 bass-driven tracks, **0.921** on all 10. Live: **12/12** probe kicks detected | **MET on bass-driven; gaps on stress edges** |
+| **PF-08: RT safety (`assert_no_alloc`)** | No alloc / lock / ObjC in the audio callback | Same | **0 violations** in every run; pure-C IOProc **1.25–1.39 µs** avg, **<= 9.9 µs** max; **0** dropped frames | **MET** |
+| **RL-02: output-device change** | Auto-recover | Auto-recover | **4/4** switches recovered (Speakers -> External Headphones -> Sound BlasterX Katana 44.1 kHz -> Speakers -> Katana): rebuild **158–287 ms**, first callback **196–458 ms**, DSP retuned to 44.1 kHz automatically | **MET** |
+| **RL-02: sleep/wake** | Auto-recover | Auto-recover | Not exercised in the M2 run | **Not verified** |
+
+### M2 measurements (macOS 27.2)
+
+| Metric | `--latency-probe` 256 frames | `--latency-probe` 128 frames | `--live` 20 s (music) | `--recovery-watch` 120 s |
+| --- | ---: | ---: | ---: | ---: |
+| Output device | Mac mini Speakers | Mac mini Speakers | Mac mini Speakers | 4 switches, 48 / 44.1 kHz |
+| `AudioPresent -> TapIOProc` p50 / p95 | 7.85 / 7.88 ms | 9.02 / 9.04 ms | — | — |
+| `AudioPresent -> Envelope >= 0.40` p50 / p95 / max | **8.04 / 9.06 / 9.10 ms** | **9.14 / 9.98 / 10.25 ms** | — | — |
+| `AudioPresent -> BeatTrigger` p50 / p95 | 18.61 / 19.33 ms | 17.08 / 18.07 ms | — | — |
+| Tap -> envelope handoff p50 / p95 | 0.67 / 1.26 ms | 0.67 / 1.25 ms | 0.69 / 1.27 ms | 0.68 / 1.26 ms |
+| IOProc avg / max | 1.34 / 9.88 µs | 1.39 / 7.00 µs | 1.25 / 6.12 µs | 1.29 / 8.92 µs |
+| DSP compute avg / max per hop | 39.8 / 340 µs | 40.0 / 754 µs | 39.2 / 1101 µs | 38.0 / 16038 µs |
+| Process CPU | 2.04% | 2.19% | 1.93% | 1.69% |
+| Dropped frames / alloc violations | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+Notes on the M2 numbers:
+- `AudioPresent` is the host time Core Audio scheduled the kick for output. The speaker's own output latency is added after that instant, so the measured figures are an upper bound on audio-to-envelope. Audio-to-light also includes one Metal frame (<= 16.7 ms at 60 Hz) plus display latency, which leaves about 15-25 ms of headroom under the 40 ms M2 budget on the envelope path.
+- The ~54 ms seen on the macOS 26.6.2 Cloud VM below is specific to the VM's `BlackHole 2ch` virtual device and its 1024-frame aggregate safety offset. On bare metal, the tap delivers audio ~8-9 ms after the present time.
+- DSP compute is ~40 µs per hop on M2, against ~4 µs in the offline benchmark. The timer wraps the whole hop with `Instant`, so it includes cold-cache and core-frequency effects after the DSP thread wakes from its 1 ms sleep, plus any preemption. The 16 ms max in `--recovery-watch` lines up with a device rebuild. At ~40 µs per 5.33 ms hop, this is still ~0.75% of one core. v1 should move the DSP consumer onto a time-constraint thread or drive it from the IOProc wake rather than a sleep loop.
+- The first launch waited ~28 s between `s1_launch` and `tap_started` while the System Audio Recording prompt was open. Later launches started in ~70 ms.
 
 ---
 
-## Verified Results: macOS 26.6.2 Cloud VM (`25G83`)
+## Earlier Results: macOS 26.6.2 Cloud VM (`25G83`)
+
+These were measured before the M2 run. The CPU, real-time safety and recovery findings carry over; the PF-05 latency does not, because it comes from the VM's virtual audio device.
 
 - **Host / VM**: Cursor Cloud macOS VM (`VirtualMac2,1`, Apple M5 Pro Virtual, 6 CPUs, 10 GiB RAM), macOS 26.6.2 (`25G83`), Xcode 27.2 SDK (`swiftc 6.4.2`, `clang 21.0.0`), `rustc 1.98.1`.
 - **Audio Device**: `BlackHole 2ch` (`id=69`, duplex 2-in/2-out, 48 kHz, `outLatency = 0`, `outSafetyOffset = 0`).
@@ -51,7 +76,7 @@ System Audio (any app)
 | `AudioPresent → TapIOProc` p50 / p95 | `53.34` / `54.05 ms` | `53.41` / `54.93 ms` | `58.81` / `63.68 ms` |
 | `AudioPresent → BeatTrigger` p50 / p95 | `62.63` / `64.26 ms` | `61.59` / `63.00 ms` | `68.84` / `73.89 ms` |
 
-#### Critical PF-05 Finding: Where the ~54 ms Latency Actually Lives
+#### Where the ~54 ms VM Latency Came From (resolved by the M2 run: ~8-9 ms on bare metal)
 
 Our pipeline's own overhead is tiny:
 - Pure-C IOProc: **~1 µs**
@@ -60,9 +85,7 @@ Our pipeline's own overhead is tiny:
 
 **~47–50 ms of the 54 ms on the VM is inside macOS Core Audio's Process Tap HAL delivery itself** (`AudioHardwareCreateProcessTap` aggregate `inSafetyOffset = 1024 frames = 21.33 ms`, invariant across `driftCompensation = true/false`, plus `~20–21.3 ms` `inInputTime - inOutputTime` routing delay on `BlackHole 2ch`, whose own `outLatency = 0` and `outSafetyOffset = 0`).
 
-**Why bare-metal M2 measurement is decisive for PF-05:**
-- On real speakers/DAC/HDMI/AirPods, physical `outLatency + outSafetyOffset` shifts the audible sound *later* relative to `inOutputTime`, which narrows the perceived audio-to-light delta — OR if macOS 27's `coreaudiod` still delivers the tap ~47 ms after `inOutputTime` while built-in speakers have only ~5–10 ms DAC latency, then adding a 120 Hz/60 Hz Metal frame (8.3–16.7 ms) would put true audio-to-light at **~45–60 ms** (borderline or slightly over the 40 ms M2-20% / 50 ms SRS budget).
-- Run `--latency-probe` on the bare-metal M2 to lock PF-05 in [issue #14](https://github.com/bentsuuuuu/lyrelight/issues/14).
+On the bare-metal M2 with Mac mini Speakers, `AudioPresent -> TapIOProc` was 7.85-9.02 ms, so this floor is an artifact of the VM's virtual device, not of Process Taps in general.
 
 ### 2. Live Capture with `afplay` (`--live --duration 10`, 120 BPM Kick WAV, 256 frames)
 
@@ -114,7 +137,7 @@ Switched default output `BlackHole 2ch -> LyrelightRL02TestOutput (Aggregate) ->
 
 ## Points Where the SRS Approach Fails or Needs Care in v1
 
-1. **Core Audio Process Tap HAL Floor (~47–50 ms on `BlackHole 2ch`):** On macOS 26.6.2, `AudioHardwareCreateProcessTap` imposes an aggregate `inSafetyOffset` of `1024` frames (`21.33 ms`) plus ~20 ms HAL tap delay regardless of `bufferFrames` (128 vs 256) or `driftCompensation`. Even with a 0.08% CPU / 8 ms DSP core, end-to-end audio-to-envelope hit `54 ms` on the VM. **Must verify on bare-metal M2 speakers/headphones/HDMI**; if still >40 ms, either relax PF-05 in #14 or evaluate whether `window=1024/hop=128` + immediate-onset envelope brings perceived audio-to-light within budget.
+1. **PF-05 holds on real hardware, but not on virtual loopback devices:** On the M2, audio-to-envelope is 8-10 ms. On the VM's `BlackHole 2ch`, the Process Tap aggregate added a 1024-frame safety offset and ~20 ms routing delay, giving ~54 ms. Users who route audio through BlackHole/Loopback-style virtual devices may see that higher latency. Measure PF-05 on physical outputs only, and treat virtual devices as a known caveat.
 2. **Strict 40–150 Hz Bass-Only Flux Misses Acoustic / Non-Bass Tracks:** On `09_stress_no_bass_acoustic_110bpm`, recall drops to `0.486` (`F1 = 0.654`) at `window=1024` and **`0.000`** at `window=2048` (where tighter bin resolution eliminates mid-frequency bleed). **Recommendation for v1:** keep 40–150 Hz as the primary beat band, with a low-weight secondary mid-band (150–2000 Hz) fallback when bass energy is near silence so acoustic/indie/piano tracks still pulse.
 3. **Raw Spectral Flux Is an Onset Detector, Not a Quarter-Note Beat Tracker:** On `10_stress_syncopated_bass_108bpm`, loud off-beat slap bass notes trigger alongside kicks (`P = 0.486, R = 0.947, F1 = 0.643`). For visual edge-glow (`Glow`), pulsing on strong bass onsets actually looks musical, but if v1 expects strict quarter-note beat F-measure on syncopated genres, a lightweight autocorrelation/comb-filter tempo tracker is needed on top of spectral flux.
 4. **Adaptive Threshold Needs a Decaying Peak Floor + Strong-Onset Refractory Override:** A naive `multiplier * mean(flux) + offset` + fixed 250 ms refractory gate caused severe phase-inversion on 128 BPM EDM (`F1 = 0.020`) when a weak off-beat bass note fired right after 250 ms and masked the real kick 234 ms later. Adding a decaying recent-peak floor (`0.36 * recent_peak_flux`, 1.4 s decay) + strong-onset override (`>= 1.65x` after 110 ms) raised bass-driven macro F1 from `0.833` to `0.989–1.000`.
@@ -122,15 +145,16 @@ Switched default output `BlackHole 2ch -> LyrelightRL02TestOutput (Aggregate) ->
    - **Duplex subdevices shift the tap buffer index:** When the default output is duplex (e.g., `BlackHole 2ch`, USB interfaces, headsets), `inInputData->mBuffers[0]` is the subdevice's own mic/input and the Process Tap lands at `mBuffers[subdeviceInputBufferCount]`. Hardcoding `mBuffers[0]` or assuming `num_buffers > 1` means non-interleaved stereo silently breaks capture.
    - **Nested aggregate devices deadlock `AudioDeviceStart`:** If the user's default output is itself an Aggregate/Multi-Output device, putting it in `kAudioAggregateDeviceSubDeviceListKey` hangs `HAL_HardwarePlugIn_DeviceStart`. Always unwrap via `kAudioAggregateDevicePropertyMainSubDevice` / `kAudioAggregateDevicePropertyActiveSubDeviceList`.
    - **Tap-only aggregates (no clock subdevice) hang `AudioDeviceStart`/`Stop`:** Always attach a real physical/virtual clock subdevice.
-   - **Idle silence has 0 IOProc callbacks:** Watchdog recovery must only arm after callbacks have started flowing (`lastWatchdogCallbacks > 0`).
+   - **Idle silence can stop IOProc callbacks:** The stall watchdog must only fire while the output device is actually running (`kAudioDevicePropertyDeviceIsRunningSomewhere`).
+6. **Sample rate changes with the output device:** Switching to the Sound BlasterX Katana moved the aggregate to 44.1 kHz. The DSP must be rebuilt for the new rate on every recovery, as the spike does, or the 40-150 Hz bins and timing drift.
    - **`assert_no_alloc` disables itself in `--release` by default:** Always specify `default-features = false, features = ["warn_debug", "warn_release"]` (or abort in tests) and verify with a negative allocation self-check.
 
-## VM Trust Limits vs Bare-Metal M2 (macOS 27)
+## Still Not Verified
 
-1. `BlackHole 2ch` has `outLatency = 0, outSafetyOffset = 0`; bare-metal Speakers/DAC/AirPods/HDMI have real hardware output latency and macOS 27's `coreaudiod` tap safety offset may differ.
-2. Virtualized M5 Pro (6 vCPUs) vs bare-metal M2 under real Metal Glow + Lyrics load.
-3. VM granted Process Tap without a TCC prompt; bare-metal macOS 27 requires interactive *System Audio Recording* approval (HITL).
-4. Sleep/wake (`NSWorkspace.willSleepNotification`/`didWakeNotification`), AirPods HFP `48 kHz <-> 16 kHz` switches, and USB/HDMI hot-unplug require bare-metal HITL.
+1. **Sleep/wake recovery (RL-02):** the `NSWorkspace.willSleepNotification` / `didWakeNotification` path is implemented but was not exercised on the M2. Run `--recovery-watch`, sleep the Mac for ~30 s, wake it, and play audio.
+2. **AirPods HFP (`48 kHz <-> 16 kHz`) switches and USB/HDMI hot-unplug.**
+3. **CPU under the full load:** the M2 numbers are for the audio pipeline alone, without the Metal Glow (S2) and Lyrics overlay (S3) running.
+4. **Beat F-measure on real songs:** the labelled set is synthetic. `--offline-bench --wav song.wav --beats song.beats` accepts real tracks with hand-labelled beats.
 
 ## Run Locally (HITL on Bare-Metal M2 macOS 27)
 
