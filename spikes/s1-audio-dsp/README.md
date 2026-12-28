@@ -27,7 +27,7 @@ Measured on the reference rig: Mac mini M2 (`Mac14,3`, 8 cores, 16 GB), macOS 27
 | **Beat F-measure** | Labelled set | — | Offline: **0.989** macro F1@±70 ms on 8 bass-driven tracks, **0.921** on all 10. Live: **12/12** probe kicks detected | **MET on bass-driven; gaps on stress edges** |
 | **PF-08: RT safety (`assert_no_alloc`)** | No alloc / lock / ObjC in the audio callback | Same | **0 violations** in every run; pure-C IOProc **1.25–1.39 µs** avg, **<= 9.9 µs** max; **0** dropped frames | **MET** |
 | **RL-02: output-device change** | Auto-recover | Auto-recover | **4/4** switches recovered (Speakers -> External Headphones -> Sound BlasterX Katana 44.1 kHz -> Speakers -> Katana): rebuild **158–287 ms**, first callback **196–458 ms**, DSP retuned to 44.1 kHz automatically | **MET** |
-| **RL-02: sleep/wake** | Auto-recover | Auto-recover | Not exercised in the M2 run | **Not verified** |
+| **RL-02: sleep/wake** | Auto-recover | Auto-recover | **1/1** sleep (~37 s) and wake on Sound BlasterX Katana (USB, 44.1 kHz): tap torn down on `willSleep`, rebuilt on `didWake` in **217 ms**, first callback **1162 ms** after wake; 110 beats afterwards, 0 drops | **MET** |
 
 ### M2 measurements (macOS 27.2)
 
@@ -48,6 +48,7 @@ Notes on the M2 numbers:
 - The ~54 ms seen on the macOS 26.6.2 Cloud VM below is specific to the VM's `BlackHole 2ch` virtual device and its 1024-frame aggregate safety offset. On bare metal, the tap delivers audio ~8-9 ms after the present time.
 - DSP compute is ~40 µs per hop on M2, against ~4 µs in the offline benchmark. The timer wraps the whole hop with `Instant`, so it includes cold-cache and core-frequency effects after the DSP thread wakes from its 1 ms sleep, plus any preemption. The 16 ms max in `--recovery-watch` lines up with a device rebuild. At ~40 µs per 5.33 ms hop, this is still ~0.75% of one core. v1 should move the DSP consumer onto a time-constraint thread or drive it from the IOProc wake rather than a sleep loop.
 - The first launch waited ~28 s between `s1_launch` and `tap_started` while the System Audio Recording prompt was open. Later launches started in ~70 ms.
+- Sleep/wake run (`--recovery-watch`, 121 s): the first callback after wake took 1162 ms, against 196-458 ms for a device switch, most likely because the USB Katana re-enumerates on wake. Right after wake, IOProc max rose to 126 µs and DSP compute max to 50 ms, with 0 drops and 0 alloc violations; process CPU was 0.64%.
 
 ---
 
@@ -151,7 +152,7 @@ Switched default output `BlackHole 2ch -> LyrelightRL02TestOutput (Aggregate) ->
 
 ## Still Not Verified
 
-1. **Sleep/wake recovery (RL-02):** the `NSWorkspace.willSleepNotification` / `didWakeNotification` path is implemented but was not exercised on the M2. Run `--recovery-watch`, sleep the Mac for ~30 s, wake it, and play audio.
+1. **Sleep/wake with built-in speakers or Bluetooth outputs:** only one cycle on the USB Katana was run.
 2. **AirPods HFP (`48 kHz <-> 16 kHz`) switches and USB/HDMI hot-unplug.**
 3. **CPU under the full load:** the M2 numbers are for the audio pipeline alone, without the Metal Glow (S2) and Lyrics overlay (S3) running.
 4. **Beat F-measure on real songs:** the labelled set is synthetic. `--offline-bench --wav song.wav --beats song.beats` accepts real tracks with hand-labelled beats.
