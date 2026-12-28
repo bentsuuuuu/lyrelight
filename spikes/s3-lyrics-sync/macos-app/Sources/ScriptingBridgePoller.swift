@@ -88,10 +88,18 @@ final class ScriptingBridgePoller {
     private var cachedSpotify: SBApplication?
     private var cachedMusic: SBApplication?
     private var promptedPlayers: Set<PlayerKind> = []
-    private var pendingPrompts: Set<PlayerKind> = []
+    /// Players whose TCC pre-check timed out; they are polled directly and the Apple Event itself triggers consent.
+    private var directPollPlayers: Set<PlayerKind> = []
     private var lastPermission: [PlayerKind: OSStatus] = [:]
+    /// Callbacks are delivered on the main queue.
     var onPermissionChange: ((PlayerKind, OSStatus) -> Void)?
     var onPromptStarted: ((PlayerKind) -> Void)?
+    var onPermissionCheckTimedOut: ((PlayerKind) -> Void)?
+
+    static let permissionCheckTimeout: TimeInterval = 2
+    static let consentPromptTimeout: TimeInterval = 120
+    /// SBApplication.timeout is in ticks (1/60 s); the default (~2 min) would stall polling on a wedged player.
+    static let appleEventTimeoutTicks = 5 * 60
 
     static func isRunning(_ player: PlayerKind) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: player.rawValue).isEmpty
@@ -111,6 +119,27 @@ final class ScriptingBridgePoller {
         )
     }
 
+    /// AEDeterminePermissionToAutomateTarget can block indefinitely even with `askUserIfNeeded: false`
+    /// (seen on an M2 Mac mini), so the call runs on its own thread and is abandoned after `timeout`.
+    /// Returns nil on timeout; the abandoned thread is leaked.
+    static func checkAutomationPermission(for player: PlayerKind, askUserIfNeeded: Bool, timeout: TimeInterval) -> OSStatus? {
+        let done = DispatchSemaphore(value: 0)
+        let result = StatusBox()
+        DispatchQueue.global(qos: .userInitiated).async {
+            result.set(checkAutomationPermission(for: player, askUserIfNeeded: askUserIfNeeded))
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
+        return result.get()
+    }
+
+    private final class StatusBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: OSStatus = noErr
+        func set(_ v: OSStatus) { lock.lock(); value = v; lock.unlock() }
+        func get() -> OSStatus { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
     static func describeOSStatus(_ status: OSStatus) -> String {
         switch status {
         case noErr:
@@ -126,21 +155,34 @@ final class ScriptingBridgePoller {
         }
     }
 
+    /// Blocks for up to `permissionCheckTimeout` + one Apple Event timeout per player; prefer calling off the main thread.
     func probeAll(askUserIfNeeded: Bool = false) -> [PlayerProbeStatus] {
         PlayerKind.allCases.map { player in
-            let running = Self.isRunning(player)
-            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: askUserIfNeeded)
-            let desc = Self.describeOSStatus(perm)
-            guard running else {
+            guard Self.isRunning(player) else {
                 return PlayerProbeStatus(
                     player: player,
                     isRunning: false,
-                    automationStatus: perm,
-                    automationDescription: desc,
+                    automationStatus: OSStatus(procNotFound),
+                    automationDescription: Self.describeOSStatus(OSStatus(procNotFound)),
                     ipcLatencyUs: nil,
-                    sampleSummary: "not running (skipped SBApplication messaging to avoid auto-launch)"
+                    sampleSummary: "not running (skipped TCC check and SBApplication messaging to avoid auto-launch)"
                 )
             }
+            var checked = Self.checkAutomationPermission(for: player, askUserIfNeeded: false, timeout: Self.permissionCheckTimeout)
+            if askUserIfNeeded, checked == OSStatus(errAEEventWouldRequireUserConsent) {
+                checked = Self.checkAutomationPermission(for: player, askUserIfNeeded: true, timeout: Self.consentPromptTimeout)
+            }
+            guard let perm = checked else {
+                return PlayerProbeStatus(
+                    player: player,
+                    isRunning: true,
+                    automationStatus: OSStatus(errAETimeout),
+                    automationDescription: "timed out after \(Self.permissionCheckTimeout) s (AEDeterminePermissionToAutomateTarget blocked)",
+                    ipcLatencyUs: nil,
+                    sampleSummary: "running, TCC pre-check hung; live mode falls back to direct polling"
+                )
+            }
+            let desc = Self.describeOSStatus(perm)
             if perm != noErr {
                 return PlayerProbeStatus(
                     player: player,
@@ -183,29 +225,27 @@ final class ScriptingBridgePoller {
     /// Prefers an actively playing player; checks Spotify then Music.app.
     /// With `promptForAutomation`, each player gets the Automation TCC prompt once, the first time it is seen running,
     /// so a player launched after the spike starts still gets prompted.
-    /// The prompting call blocks until the user answers, and TCC also blocks non-prompting checks for that
-    /// target while the prompt is open, so the prompt runs off the main thread and the player is skipped
-    /// until it returns. Must be called on the main thread.
+    /// Blocks while a consent prompt is open and for up to the TCC/Apple Event timeouts, so call it only from
+    /// one serial background queue, never the main thread.
     func pollActivePlayer(promptForAutomation: Bool = false) -> NowPlayingSample? {
         var pausedFallback: NowPlayingSample?
         for player in PlayerKind.allCases {
             guard Self.isRunning(player) else { continue }
-            if promptForAutomation && !promptedPlayers.contains(player) {
-                promptedPlayers.insert(player)
-                pendingPrompts.insert(player)
-                onPromptStarted?(player)
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let status = Self.checkAutomationPermission(for: player, askUserIfNeeded: true)
-                    DispatchQueue.main.async {
-                        self?.pendingPrompts.remove(player)
-                        self?.recordPermission(status, for: player)
-                    }
+            if !directPollPlayers.contains(player) {
+                var checked = Self.checkAutomationPermission(for: player, askUserIfNeeded: false, timeout: Self.permissionCheckTimeout)
+                if promptForAutomation, checked == OSStatus(errAEEventWouldRequireUserConsent), !promptedPlayers.contains(player) {
+                    promptedPlayers.insert(player)
+                    notify { $0.onPromptStarted?(player) }
+                    checked = Self.checkAutomationPermission(for: player, askUserIfNeeded: true, timeout: Self.consentPromptTimeout)
+                }
+                if let perm = checked {
+                    recordPermission(perm, for: player)
+                    guard perm == noErr else { continue }
+                } else {
+                    directPollPlayers.insert(player)
+                    notify { $0.onPermissionCheckTimedOut?(player) }
                 }
             }
-            guard !pendingPrompts.contains(player) else { continue }
-            let perm = Self.checkAutomationPermission(for: player, askUserIfNeeded: false)
-            recordPermission(perm, for: player)
-            guard perm == noErr else { continue }
             if let sample = poll(player: player) {
                 if sample.isPlaying {
                     return sample
@@ -221,7 +261,13 @@ final class ScriptingBridgePoller {
     private func recordPermission(_ status: OSStatus, for player: PlayerKind) {
         guard lastPermission[player] != status else { return }
         lastPermission[player] = status
-        onPermissionChange?(player, status)
+        notify { $0.onPermissionChange?(player, status) }
+    }
+
+    private func notify(_ body: @escaping (ScriptingBridgePoller) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            if let self { body(self) }
+        }
     }
 
     func poll(player: PlayerKind) -> NowPlayingSample? {
@@ -237,6 +283,7 @@ final class ScriptingBridgePoller {
     private func pollSpotify() -> NowPlayingSample? {
         if cachedSpotify == nil {
             cachedSpotify = SBApplication(bundleIdentifier: PlayerKind.spotify.rawValue)
+            cachedSpotify?.timeout = Self.appleEventTimeoutTicks
         }
         guard let app = cachedSpotify else { return nil }
         let spotify = app as SpotifyApplication
@@ -276,6 +323,7 @@ final class ScriptingBridgePoller {
     private func pollMusic() -> NowPlayingSample? {
         if cachedMusic == nil {
             cachedMusic = SBApplication(bundleIdentifier: PlayerKind.music.rawValue)
+            cachedMusic?.timeout = Self.appleEventTimeoutTicks
         }
         guard let app = cachedMusic else { return nil }
         let music = app as MusicApplication

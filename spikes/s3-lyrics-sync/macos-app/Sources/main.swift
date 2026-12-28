@@ -48,6 +48,7 @@ func percentile(_ sorted: [Double], _ p: Double) -> Double {
 final class SpikeLogger {
     private let fileHandle: FileHandle?
     private let iso: ISO8601DateFormatter
+    private let lock = NSLock()
 
     init(path: String?) {
         iso = ISO8601DateFormatter()
@@ -62,6 +63,8 @@ final class SpikeLogger {
     }
 
     func log(_ message: String) {
+        lock.lock()
+        defer { lock.unlock() }
         let line = "[\(iso.string(from: Date()))] \(message)\n"
         if let data = line.data(using: .utf8) {
             FileHandle.standardOutput.write(data)
@@ -202,6 +205,14 @@ final class SimulatedPlayerClock {
     }
 }
 
+func logPlayerProbe(poller: ScriptingBridgePoller, logger: SpikeLogger, askAutomation: Bool) {
+    logger.log("=== ScriptingBridge Player Probe (askAutomation=\(askAutomation)) ===")
+    for status in poller.probeAll(askUserIfNeeded: askAutomation) {
+        let ipc = status.ipcLatencyUs.map { "\($0) us" } ?? "n/a"
+        logger.log("player=\(status.player.displayName) bundle=\(status.player.rawValue) running=\(status.isRunning) tcc=\(status.automationDescription) ipc=\(ipc) info=\(status.sampleSummary)")
+    }
+}
+
 // MARK: - Main App Delegate
 
 final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
@@ -215,6 +226,10 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
     private var viewModel: OverlayViewModel?
     private var pollTimer: Timer?
     private var lastTrackKey: String?
+    /// Live mode touches the poller only from this queue: TCC checks and Apple Events can block for seconds.
+    private let pollQueue = DispatchQueue(label: "lyrelight.s3.player-poll", qos: .userInitiated)
+    private var livePollInFlight = false
+    private var liveTickCount = 0
 
     init(config: AppConfig, logger: SpikeLogger) {
         self.config = config
@@ -274,11 +289,7 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func runPlayerProbe(askAutomation: Bool) {
-        logger.log("=== ScriptingBridge Player Probe (askAutomation=\(askAutomation)) ===")
-        for status in poller.probeAll(askUserIfNeeded: askAutomation) {
-            let ipc = status.ipcLatencyUs.map { "\($0) us" } ?? "n/a"
-            logger.log("player=\(status.player.displayName) bundle=\(status.player.rawValue) running=\(status.isRunning) tcc=\(status.automationDescription) ipc=\(ipc) info=\(status.sampleSummary)")
-        }
+        logPlayerProbe(poller: poller, logger: logger, askAutomation: askAutomation)
     }
 
     // MARK: - Full Automated Benchmark Suite (UniFFI + PF-06 + PF-04 + FR-PB-06 + Lyrics CPU)
@@ -665,10 +676,6 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
         setupOverlayWindow()
         guard let vm = viewModel else { return }
 
-        // The poll loop prompts off the main thread; a prompting probe here would freeze the overlay.
-        runPlayerProbe(askAutomation: false)
-        logger.log("live_mode_started poll_ms=\(config.pollIntervalMs) hint=\"Play a track in Spotify or Music.app; seek/pause/resume to observe FR-PB-06 resync\"")
-
         poller.onPermissionChange = { [weak self] player, status in
             let desc = ScriptingBridgePoller.describeOSStatus(status)
             self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=\(desc)")
@@ -680,85 +687,107 @@ final class SpikeS3AppDelegate: NSObject, NSApplicationDelegate {
             self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=prompting (waiting for user)")
             vm.statusLine = "\(player.displayName): waiting for Automation permission"
         }
+        poller.onPermissionCheckTimedOut = { [weak self] player in
+            self?.logger.log("LIVE_AUTOMATION player=\(player.displayName) tcc=check_timed_out (AEDeterminePermissionToAutomateTarget blocked > \(ScriptingBridgePoller.permissionCheckTimeout) s; polling directly, the Apple Event triggers consent)")
+        }
+
+        let livePoller = poller
+        let liveLogger = logger
+        let askAutomation = config.askAutomation
+        let pollMs = config.pollIntervalMs
+        pollQueue.async {
+            logPlayerProbe(poller: livePoller, logger: liveLogger, askAutomation: false)
+            liveLogger.log("live_mode_started poll_ms=\(pollMs) hint=\"Play a track in Spotify or Music.app; seek/pause/resume to observe FR-PB-06 resync\"")
+        }
 
         let startRes = sampleProcessResources()
-        var tickCount = 0
-
         let pollSec = Double(config.pollIntervalMs) / 1000.0
         pollTimer = Timer.scheduledTimer(withTimeInterval: pollSec, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            tickCount += 1
-
-            guard let sample = self.poller.pollActivePlayer(promptForAutomation: self.config.askAutomation) else {
-                if vm.isPlaying || vm.statusLine.isEmpty {
-                    vm.isPlaying = false
-                    vm.statusLine = "No active Spotify / Music.app playback detected"
+            guard let self, !self.livePollInFlight else { return }
+            self.livePollInFlight = true
+            self.pollQueue.async {
+                let sample = livePoller.pollActivePlayer(promptForAutomation: askAutomation)
+                DispatchQueue.main.async {
+                    self.livePollInFlight = false
+                    self.applyLiveSample(sample, vm: vm, coordinator: coordinator, startRes: startRes)
                 }
-                return
             }
+        }
+    }
 
-            let rep = self.syncEngine.updatePlayback(update: PlaybackUpdate(
-                positionMs: sample.positionMs,
-                isPlaying: sample.isPlaying,
-                observedMonotonicNs: sample.observedMonotonicNs,
-                playbackRate: 1.0
-            ))
-            vm.isPlaying = sample.isPlaying
+    private func applyLiveSample(_ polled: NowPlayingSample?, vm: OverlayViewModel, coordinator: LyricsCoordinator, startRes: ProcessResourceSnapshot) {
+        liveTickCount += 1
+        let tickCount = liveTickCount
 
-            if rep.reason != .none {
-                self.logger.log(String(format: "LIVE_RESYNC player=%@ reason=%@ drift_ms=%.1f ipc_us=%llu pos_s=%.2f",
-                                       sample.player.displayName, "\(rep.reason)", rep.driftMs, sample.ipcLatencyUs, sample.positionMs / 1000.0))
+        guard let sample = polled else {
+            if vm.isPlaying || vm.statusLine.isEmpty {
+                vm.isPlaying = false
+                vm.statusLine = "No active Spotify / Music.app playback detected"
             }
+            return
+        }
 
-            let trackKey = "\(sample.player.rawValue)|\(sample.trackId)|\(sample.artist)|\(sample.title)"
-            if trackKey != self.lastTrackKey {
-                self.lastTrackKey = trackKey
-                vm.trackLabel = "\(sample.artist) — \(sample.title) (\(sample.player.displayName))"
-                vm.providerBadge = "fetching..."
-                vm.fetchLatencyText = "—"
-                self.syncEngine.clearDocument()
-                vm.textCache.invalidate()
+        let rep = self.syncEngine.updatePlayback(update: PlaybackUpdate(
+            positionMs: sample.positionMs,
+            isPlaying: sample.isPlaying,
+            observedMonotonicNs: sample.observedMonotonicNs,
+            playbackRate: 1.0
+        ))
+        vm.isPlaying = sample.isPlaying
 
-                let query = TrackQuery(
-                    artist: sample.artist,
-                    title: sample.title,
-                    album: sample.album,
-                    durationMs: sample.durationMs
-                )
-                let t0 = DispatchTime.now().uptimeNanoseconds
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        let res = try coordinator.fetchLyrics(query: query)
-                        let t1 = DispatchTime.now().uptimeNanoseconds
-                        let e2eMs = Double(t1 - t0) / 1_000_000.0
-                        DispatchQueue.main.async {
-                            guard self.lastTrackKey == trackKey else { return }
-                            self.syncEngine.loadDocument(document: res.document)
-                            vm.providerBadge = res.providerName
-                            vm.timingBadge = "\(res.document.timingKind)"
-                            vm.fetchLatencyText = String(format: "%.1f ms", e2eMs)
-                            vm.statusLine = "IPC \(sample.ipcLatencyUs) us · \(res.document.lines.count) lines"
-                            self.logger.log(String(format: "LIVE_FETCH_OK track=\"%@ - %@\" provider=%@ cache_hit=%@ timing=%@ e2e_ms=%.2f lines=%d",
-                                                   sample.artist, sample.title, res.providerName, "\(res.cacheHit)", "\(res.document.timingKind)", e2eMs, res.document.lines.count))
-                        }
-                    } catch {
-                        DispatchQueue.main.async {
-                            guard self.lastTrackKey == trackKey else { return }
-                            vm.providerBadge = "not-found"
-                            vm.timingBadge = "—"
-                            vm.statusLine = "\(error)"
-                            self.logger.log("LIVE_FETCH_ERR track=\"\(sample.artist) - \(sample.title)\" error=\(error)")
-                        }
+        if rep.reason != .none {
+            self.logger.log(String(format: "LIVE_RESYNC player=%@ reason=%@ drift_ms=%.1f ipc_us=%llu pos_s=%.2f",
+                                   sample.player.displayName, "\(rep.reason)", rep.driftMs, sample.ipcLatencyUs, sample.positionMs / 1000.0))
+        }
+
+        let trackKey = "\(sample.player.rawValue)|\(sample.trackId)|\(sample.artist)|\(sample.title)"
+        if trackKey != self.lastTrackKey {
+            self.lastTrackKey = trackKey
+            vm.trackLabel = "\(sample.artist) — \(sample.title) (\(sample.player.displayName))"
+            vm.providerBadge = "fetching..."
+            vm.fetchLatencyText = "—"
+            self.syncEngine.clearDocument()
+            vm.textCache.invalidate()
+
+            let query = TrackQuery(
+                artist: sample.artist,
+                title: sample.title,
+                album: sample.album,
+                durationMs: sample.durationMs
+            )
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let res = try coordinator.fetchLyrics(query: query)
+                    let t1 = DispatchTime.now().uptimeNanoseconds
+                    let e2eMs = Double(t1 - t0) / 1_000_000.0
+                    DispatchQueue.main.async {
+                        guard self.lastTrackKey == trackKey else { return }
+                        self.syncEngine.loadDocument(document: res.document)
+                        vm.providerBadge = res.providerName
+                        vm.timingBadge = "\(res.document.timingKind)"
+                        vm.fetchLatencyText = String(format: "%.1f ms", e2eMs)
+                        vm.statusLine = "IPC \(sample.ipcLatencyUs) us · \(res.document.lines.count) lines"
+                        self.logger.log(String(format: "LIVE_FETCH_OK track=\"%@ - %@\" provider=%@ cache_hit=%@ timing=%@ e2e_ms=%.2f lines=%d",
+                                               sample.artist, sample.title, res.providerName, "\(res.cacheHit)", "\(res.document.timingKind)", e2eMs, res.document.lines.count))
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        guard self.lastTrackKey == trackKey else { return }
+                        vm.providerBadge = "not-found"
+                        vm.timingBadge = "—"
+                        vm.statusLine = "\(error)"
+                        self.logger.log("LIVE_FETCH_ERR track=\"\(sample.artist) - \(sample.title)\" error=\(error)")
                     }
                 }
             }
+        }
 
-            if tickCount % 20 == 0 {
-                let nowRes = sampleProcessResources()
-                let cpu = cpuPercent(from: startRes, to: nowRes)
-                self.logger.log(String(format: "LIVE_CPU_HEARTBEAT wall_s=%.1f cpu_pct=%.2f rss_mb=%.1f ipc_us=%llu",
-                                       nowRes.wallSec - startRes.wallSec, cpu.total, nowRes.rssMB, sample.ipcLatencyUs))
-            }
+        if tickCount % 20 == 0 {
+            let nowRes = sampleProcessResources()
+            let cpu = cpuPercent(from: startRes, to: nowRes)
+            self.logger.log(String(format: "LIVE_CPU_HEARTBEAT wall_s=%.1f cpu_pct=%.2f rss_mb=%.1f ipc_us=%llu",
+                                   nowRes.wallSec - startRes.wallSec, cpu.total, nowRes.rssMB, sample.ipcLatencyUs))
         }
     }
 }
