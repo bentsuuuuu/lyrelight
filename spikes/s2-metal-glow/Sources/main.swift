@@ -69,7 +69,8 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panelManager.rebuildPanels()
 
         if config.mode == .benchmark {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            // A main-queue block would starve the main queue during the runner's nested run loops.
+            Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
                 guard let self else { return }
                 let runner = BenchmarkRunner(
                     config: self.config,

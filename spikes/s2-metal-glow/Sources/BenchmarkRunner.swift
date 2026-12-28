@@ -323,7 +323,9 @@ final class BenchmarkRunner {
         lines.append(String(repeating: "-", count: 128))
         for p in report.phases where p.style != "silent" {
             let short = p.style == GlowStyle.g8Aurora.rawValue ? "G8" : "G1"
-            let verdict = p.processCpuPercent <= budget
+            let verdict = p.effectiveFPSPerDisplay < 1
+                ? "NO FRAMES"
+                : p.processCpuPercent <= budget
                 ? "MEETS"
                 : String(format: "over by %.2f", p.processCpuPercent - budget)
             lines.append(String(
@@ -348,7 +350,7 @@ final class BenchmarkRunner {
 
         let maxDisp = report.phases.map(\.displayCount).max() ?? 1
         let passingAll = Dictionary(grouping: report.phases.filter { $0.style != "silent" && $0.displayCount == maxDisp }, by: \.variant)
-            .filter { _, rows in rows.allSatisfy { $0.processCpuPercent <= budget } }
+            .filter { _, rows in rows.allSatisfy { $0.processCpuPercent <= budget && $0.effectiveFPSPerDisplay >= 1 } }
             .map(\.key)
         lines.append("")
         if passingAll.isEmpty {

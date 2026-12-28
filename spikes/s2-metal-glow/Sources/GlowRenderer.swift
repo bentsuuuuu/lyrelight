@@ -393,6 +393,7 @@ final class GlowFrameRenderer: NSObject, CAMetalDisplayLinkDelegate {
     func tick(now: CFTimeInterval, providedDrawable: CAMetalDrawable? = nil) -> TickResult {
         let (frameInputs, isPaused) = stateLock.withLock { (inputs, paused) }
         if isPaused {
+            telemetry.recordCallback(now: now)
             return .paused
         }
         let elapsed = now - startTime
@@ -677,6 +678,12 @@ final class MetalGlowView: NSView {
         case .metalLink:
             invalidateDisplayLink()
             renderer.startMetalLink(fps: settings.targetFPS)
+            // The window server can skip a shadowless clear panel and never return the link's
+            // drawables, which stalls it; committing a shadow for one run-loop turn wakes it up.
+            if let window, !window.hasShadow {
+                window.hasShadow = true
+                DispatchQueue.main.async { window.hasShadow = false }
+            }
         case .sharedTimer:
             invalidateDisplayLink()
             if renderer.isMetalLinkActive { renderer.stopMetalLink() }
