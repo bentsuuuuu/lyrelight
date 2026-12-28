@@ -16,7 +16,32 @@ Throwaway spike code for [issue #7](https://github.com/bentsuuuuu/lyrelight/issu
 
 ---
 
-## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM — Bare-Metal M2 + 2 External Displays HITL Pending)
+## Bare-Metal M2 Results (macOS 27.2 `26B123`, two external displays)
+
+- **Host**: Mac mini `Mac14,3` (Apple M2, 8 CPUs), macOS 27.2 (`26B123`). Shaders compiled at runtime from `GlowShaders.metal` (Command Line Tools only, no `xcrun metal`).
+- **Displays**: `3440x1440@1x` (max 100 Hz) + `2560x1440@1x` (max 75 Hz), about 8.6 Mpx in total. Neither has a notch, so the notch is mocked.
+- **CPU %** is process CPU time divided by wall time, so it is a share of **one core** (7.4% of one core is about 0.9% of the 8-core machine).
+
+| Phase (both displays) | CPU % `1.0×` | GPU p50 / p95 `1.0×` (ms) | CPU % `0.5×` | GPU p50 / p95 `0.5×` (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| **G1 Pulse** (`border-frame`) | **7.45%** | `0.48` / `2.11` | `6.85%` | `0.14` / `1.28` |
+| **G8 Aurora** (`border-frame`) | **7.35%** | `1.97` / `3.58` | `6.85%` | `0.53` / `2.15` |
+| G1 Pulse (`fullscreen`) | `6.81%` | `0.74` / `2.60` | `6.66%` | `0.20` / `1.70` |
+| G8 Aurora (`fullscreen`) | `7.02%` | `2.21` / `3.93` | `5.14%` | `0.59` / `2.58` |
+| **Silent Idle (PF-03)** | **0.0056%**, `0` callbacks, `0` command buffers | — | `0.0066%`, `0` callbacks | — |
+
+- **FR-LD-08**: PASS. `ScreenCaptureKit` edge diff `46.79 -> 0.03`, `screencapture` `46.82 -> 0.09`, shareable `CGWindowList` windows `2 -> 0`.
+- **Fullscreen & Spaces**: PASS (`edgeLuma = 112.4`, non-activating, click-through, still visible after leaving fullscreen).
+- **CPU encode** p50 is `0.08–0.11 ms`. p95 is `0.2–4.6 ms` and one G8 `0.5×` frame hit `66 ms`. These spikes come from `nextDrawable()` waits on the main thread, not from encode work.
+- **Frame rate**: with `--fps 60`, `CADisplayLink` cannot hit 60 Hz exactly on 100 Hz and 75 Hz panels. The total of 125 frames/s fits 50 Hz + 75 Hz (shown as `62.5 FPS/disp`). Frame-interval stats are pooled across both displays, so use the GPU and encode times as frame time.
+
+### What the M2 numbers say
+
+1. **CPU does not depend on the shader.** G1 and G8 both cost about 7.4% of a core, and `0.5×` scale saves only about 0.5 points. CPU cost comes from the per-frame display-link and submission work across two displays. Lowering the frame rate or the number of display links is what reduces CPU, not cheaper shaders.
+2. **G8 is about 4× heavier than G1 on the GPU** (`1.97` vs `0.48 ms` p50), but its worst p95 of `3.9 ms` still fits inside a 10 ms frame at 100 Hz. At `0.5×`, G8 drops to about G1's native cost.
+3. **PF-03 holds on real hardware**: no callbacks or command buffers run during silence.
+
+## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM)
 
 | Check | Requirement | Measured (macOS 26.6.2 Cloud VM, 60 Hz) | Status |
 | --- | --- | --- | --- |
