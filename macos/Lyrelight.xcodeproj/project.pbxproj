@@ -118,7 +118,6 @@
 				A10000000000000000000026 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				A10000000000000000000012 /* Generated */,
 				A10000000000000000000021 /* LyrelightTests */,
 			);
 			name = LyrelightTests;

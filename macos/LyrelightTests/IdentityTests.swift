@@ -1,4 +1,5 @@
 import XCTest
+@testable import Lyrelight
 
 final class IdentityTests: XCTestCase {
     func testCoreProductNameCrossesUniFFI() {
