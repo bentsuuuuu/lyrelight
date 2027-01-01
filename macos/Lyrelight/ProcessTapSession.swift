@@ -8,7 +8,9 @@ struct TapSessionInfo: Sendable {
 }
 
 /// Core Audio process tap + private aggregate. System audio only (FR-GL-01).
-final class ProcessTapSession: @unchecked Sendable {
+/// Kept off `Sendable` so Swift 6 region analysis does not enter the throwing
+/// Core Audio setup path (`createAndStartLocked`).
+final class ProcessTapSession {
     private let ring: OpaquePointer
     private let queue = DispatchQueue(label: "app.lyrelight.process-tap")
     private var tapID = AudioObjectID(kAudioObjectUnknown)
@@ -26,8 +28,8 @@ final class ProcessTapSession: @unchecked Sendable {
     private var watchdog: DispatchSourceTimer?
     private var lastCallbacks: UInt64 = 0
     private var staleTicks = 0
-    var onSampleRateChanged: (@Sendable (Double) -> Void)?
-    var onPermission: (@Sendable (SystemAudioPermission) -> Void)?
+    var onSampleRateChanged: ((Double) -> Void)?
+    var onPermission: ((SystemAudioPermission) -> Void)?
 
     init(ring: OpaquePointer) {
         self.ring = ring
@@ -38,12 +40,35 @@ final class ProcessTapSession: @unchecked Sendable {
     }
 
     func start() throws -> TapSessionInfo {
-        try queue.sync {
-            let info = try createAndStartLocked()
-            started = true
-            installListenersLocked()
-            startWatchdogLocked()
+        var outcome: Result<TapSessionInfo, NSError>?
+        queue.sync {
+            do {
+                let info = try createAndStartLocked()
+                started = true
+                installListenersLocked()
+                startWatchdogLocked()
+                outcome = .success(info)
+            } catch let error as NSError {
+                outcome = .failure(error)
+            } catch {
+                outcome = .failure(NSError(
+                    domain: "app.lyrelight.tap",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]
+                ))
+            }
+        }
+        switch outcome {
+        case .success(let info):
             return info
+        case .failure(let error):
+            throw error
+        case .none:
+            throw NSError(
+                domain: "app.lyrelight.tap",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Process tap start produced no result"]
+            )
         }
     }
 
@@ -69,10 +94,11 @@ final class ProcessTapSession: @unchecked Sendable {
         tapDesc.name = "LyrelightProcessTap"
         tapDesc.isPrivate = true
         tapDesc.muteBehavior = .unmuted
+        let tapUID = tapDesc.uuid.uuidString
 
         var newTap = AudioObjectID(kAudioObjectUnknown)
         let tapStatus = AudioHardwareCreateProcessTap(tapDesc, &newTap)
-        guard tapStatus == noErr, newTap != AudioObjectID(kAudioObjectUnknown) else {
+        if tapStatus != noErr || newTap == AudioObjectID(kAudioObjectUnknown) {
             onPermission?(SystemAudioPermissionProbe.permission(fromTapStatus: tapStatus, started: false))
             throw NSError(
                 domain: "app.lyrelight.tap",
@@ -84,18 +110,17 @@ final class ProcessTapSession: @unchecked Sendable {
 
         let outDev = CoreAudioQuery.defaultOutputDevice()
         let clock = CoreAudioQuery.resolveClockSubDevice(outDev)
-        var agg: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "LyrelightTapAggregate",
-            kAudioAggregateDeviceUIDKey: "app.lyrelight.tap.\(UUID().uuidString)",
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceTapListKey: [
-                [
-                    kAudioSubTapUIDKey: tapDesc.uuid.uuidString,
-                    kAudioSubTapDriftCompensationKey: true,
-                ]
-            ],
+        let agg = NSMutableDictionary()
+        agg[kAudioAggregateDeviceNameKey] = "LyrelightTapAggregate"
+        agg[kAudioAggregateDeviceUIDKey] = "app.lyrelight.tap.\(UUID().uuidString)"
+        agg[kAudioAggregateDeviceIsPrivateKey] = true
+        agg[kAudioAggregateDeviceIsStackedKey] = false
+        agg[kAudioAggregateDeviceTapAutoStartKey] = true
+        agg[kAudioAggregateDeviceTapListKey] = [
+            [
+                kAudioSubTapUIDKey: tapUID,
+                kAudioSubTapDriftCompensationKey: true,
+            ]
         ]
         var tapOnly = true
         if let uid = clock.uid {
@@ -105,12 +130,12 @@ final class ProcessTapSession: @unchecked Sendable {
         }
 
         var newAgg = AudioObjectID(kAudioObjectUnknown)
-        var aggStatus = AudioHardwareCreateAggregateDevice(agg as CFDictionary, &newAgg)
+        var aggStatus = AudioHardwareCreateAggregateDevice(agg, &newAgg)
         if aggStatus != noErr && !tapOnly {
-            agg.removeValue(forKey: kAudioAggregateDeviceMainSubDeviceKey)
-            agg.removeValue(forKey: kAudioAggregateDeviceSubDeviceListKey)
+            agg.removeObject(forKey: kAudioAggregateDeviceMainSubDeviceKey)
+            agg.removeObject(forKey: kAudioAggregateDeviceSubDeviceListKey)
             tapOnly = true
-            aggStatus = AudioHardwareCreateAggregateDevice(agg as CFDictionary, &newAgg)
+            aggStatus = AudioHardwareCreateAggregateDevice(agg, &newAgg)
         }
         guard aggStatus == noErr, newAgg != AudioObjectID(kAudioObjectUnknown) else {
             AudioHardwareDestroyProcessTap(newTap)

@@ -10,7 +10,7 @@ final class GlowAudioPipeline: @unchecked Sendable {
     private var running = false
     private let lock = NSLock()
     private var latest = LyrelightDspFrame()
-    var onPermission: (@Sendable (SystemAudioPermission) -> Void)?
+    var onPermission: ((SystemAudioPermission) -> Void)?
 
     init() {
         ring = lyrelight_rb_new(8192)
