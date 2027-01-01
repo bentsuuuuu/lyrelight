@@ -128,6 +128,10 @@ The re-run's FR-LD-08 and fullscreen checks failed only because screen-capture p
 
 **HITL:** the owner judged 30 Hz smooth enough on both displays for G1 and G8 (2027-01-01).
 
+### Decision (2027-01-01)
+
+The owner chose to keep Glow at 60 Hz and raise the budget instead of dropping the frame rate. New NFR-PF-02: Glow alone **≤ 16% of one core on the M2 rig**, which is about **≤ 20% on M1** under the map's rule that the M2 budget is about 20% tighter. The highest two-display 60 Hz row in the matrix was 14.37%. Under this ceiling the 60 Hz baseline meets PF-02. The SRS file is not in this repo, so the owner still has to paste the new target into the SRS. NFR-PF-01 (Glow + Lyrics ≤ 5% on M1) is now tighter than Glow alone and needs its own decision.
+
 ### Known quirks
 
 - **`CAMetalDisplayLink` stalls on a shadowless panel (VM).** When the link starts after the panel is on screen and `hasShadow = false`, the window server never presents its first 2–4 drawables and the link stops calling back. `startRendering` turns the shadow on for one run-loop turn as a workaround. Check on the M2 whether it is still needed.
