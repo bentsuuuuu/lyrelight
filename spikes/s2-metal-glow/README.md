@@ -100,6 +100,30 @@ What the VM says:
 2. At 30 Hz, the shared timer is the cheapest driver: one wakeup per frame for all displays instead of one per display.
 3. The VM numbers are not the verdict. Its GPU is paravirtual and its displays are 60 Hz, while the M2 has 100 Hz and 75 Hz panels and about 4× the pixels. The M2 matrix decides #24.
 
+### Bare-metal M2 matrix (2027-01-01, macOS 27.2 `26B123`)
+
+Same Mac mini and two displays as the S2 run above. 8 s per phase, 2.4% budget, CPU as a share of one core.
+
+| Variant (two displays) | G1 | G8 | FPS/disp |
+| --- | ---: | ---: | ---: |
+| S2 baseline: display-link 60 Hz | 14.21% | 14.37% | 62.5 |
+| display-link 60 Hz lean | 11.78% | 14.05% | 58–62 |
+| metal-link 60 Hz lean | 13.52% | 10.84% | 62.5 |
+| display-link 30 Hz lean | 7.70% | 7.63% | 29.2 |
+| metal-link 30 Hz lean | 6.12% | 7.01% | 29.2 |
+| shared-timer 30 Hz lean | 5.74% | 5.66% | 30.0 |
+| **metal-link 30 Hz lean skip** | **5.07%** | **5.19%** | 26.6 |
+
+One display (the 3440×1440 panel): the S2 baseline is 6.67% / 6.61% at 50 FPS/disp (`CADisplayLink` at a requested 60 Hz lands on 50 Hz of a 100 Hz panel). The cheapest one-display row is metal-link 30 Hz lean skip at 3.22% / 3.12%.
+
+PF-03 still passes with every driver detecting silence itself (0 callbacks, 0 command buffers, 0.017–0.031% CPU).
+
+**Verdict: no variant keeps both G1 and G8 within 2.4% on two displays, or on one display.** Frame rate still helps: 30 Hz roughly halves CPU versus 60 Hz, and skipping unchanged frames is the cheapest 30 Hz row. Moving off the main thread and lean encode do not close the gap.
+
+**The S2 baseline did not reproduce.** This run's display-link 60 Hz row is about 14.2%, against 7.45% / 7.35% in the S2 run of 2026-12-28, at the same ~125 callbacks/s. Encode p50 is 0.16–0.17 ms (S2: 0.08–0.11 ms) and G1 GPU p50 is 1.22 ms (S2: 0.48 ms). The lever ranking inside this run still stands. Absolute comparison with the S2 numbers, and any budget rewrite, wait until the original S2 `--benchmark` is re-run on this Mac.
+
+`CAMetalDisplayLink` produced frames on the M2 (metal-link rows are not 0 FPS), so the VM shadow stall did not show up in this matrix. Whether the shadow workaround is what kept it alive was not checked separately.
+
 ### Known quirks
 
 - **`CAMetalDisplayLink` stalls on a shadowless panel (VM).** When the link starts after the panel is on screen and `hasShadow = false`, the window server never presents its first 2–4 drawables and the link stops calling back. `startRendering` turns the shadow on for one run-loop turn as a workaround. Check on the M2 whether it is still needed.
