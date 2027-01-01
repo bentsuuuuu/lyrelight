@@ -1,0 +1,82 @@
+[
+  {
+    "id": 38920324,
+    "slug": "01-three-man-down-fon-tok-mai",
+    "artist": "Three Man Down",
+    "track": "ฝนตกไหม",
+    "genre": "indie-pop-rock",
+    "notes": "Slow/medium indie pop-rock, spaced mai yamok (ไหน ๆ, ผ่าน ๆ), parenthesized intro, repeated words"
+  },
+  {
+    "id": 14585188,
+    "slug": "02-tilly-birds-khit-tae-mai-thueng",
+    "artist": "Tilly Birds",
+    "track": "คิด(แต่ไม่)ถึง (Same Page?)",
+    "genre": "alt-rock",
+    "notes": "Clean Thai alt-rock phrasing, parallel clauses, mai yamok"
+  },
+  {
+    "id": 42462793,
+    "slug": "03-jeff-satur-fade",
+    "artist": "Jeff Satur",
+    "track": "ลืมไปแล้วว่าลืมยังไง",
+    "genre": "ballad-code-switch",
+    "notes": "Thai pop ballad with English lines mixed in, sustained emotional notes"
+  },
+  {
+    "id": 20222930,
+    "slug": "04-bowkylion-wat-wai",
+    "artist": "BOWKYLION",
+    "track": "วาดไว้",
+    "genre": "pop-ballad",
+    "notes": "Poetic compound words, long held lines and ballad instrumental gaps"
+  },
+  {
+    "id": 37711268,
+    "slug": "05-bodyslam-saeng-sut-thai",
+    "artist": "Bodyslam",
+    "track": "แสงสุดท้าย",
+    "genre": "classic-rock",
+    "notes": "Literary Thai arena rock, wide line-duration variance (1.5s to 12.3s)"
+  },
+  {
+    "id": 34634982,
+    "slug": "06-youngohm-that-thong-sound",
+    "artist": "YOUNGOHM",
+    "track": "ธาตุทองซาวด์",
+    "genre": "hiphop-names-en",
+    "notes": "Hip-hop with Bangkok place names, Thai nicknames, heavy English code-switching, slang, punctuation"
+  },
+  {
+    "id": 13884087,
+    "slug": "07-milli-phak-kon",
+    "artist": "MILLI",
+    "track": "พักก่อน",
+    "genre": "fast-rap-slang-en",
+    "notes": "Rapid rap (~1.1s median line), Thai/Isan/English code-switching, slang, names, repeated syllables"
+  },
+  {
+    "id": 11737119,
+    "slug": "08-urboytj-khao-kon",
+    "artist": "URBOYTJ",
+    "track": "เค้าก่อน",
+    "genre": "pop-rap-colloquial",
+    "notes": "Colloquial spoken Thai (เค้า, ป่ะ, มั้ย), English hooks, brisk pop-rap tempo"
+  },
+  {
+    "id": 1870455,
+    "slug": "09-monkaen-kham-wa-hak-kan",
+    "artist": "มนต์แคน แก่นคูน",
+    "track": "คำว่าฮักกัน มันเหี่ยถิ่มไส",
+    "genre": "luk-thung-isan",
+    "notes": "Luk Thung / Isan dialect (อ้าย, บ่, สิ, เฮ็ด, เหี่ยถิ่มไส) — out-of-vocabulary stress test"
+  },
+  {
+    "id": 23254290,
+    "slug": "10-4eve-test-me",
+    "artist": "4EVE",
+    "track": "วัดปะหล่ะ? (TEST ME)",
+    "genre": "tpop-hooks-en",
+    "notes": "Modern T-Pop with English phrases, hooks, ad-libs, colloquial endings"
+  }
+]
