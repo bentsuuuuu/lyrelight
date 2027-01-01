@@ -307,6 +307,14 @@
 					Security,
 					"-framework",
 					CoreFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.lyrelight.Lyrelight;
 				PRODUCT_NAME = Lyrelight;
@@ -352,6 +360,14 @@
 					Security,
 					"-framework",
 					CoreFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.lyrelight.Lyrelight;
 				PRODUCT_NAME = Lyrelight;
@@ -390,6 +406,14 @@
 					Security,
 					"-framework",
 					CoreFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.lyrelight.LyrelightTests;
 				PRODUCT_NAME = LyrelightTests;
@@ -428,6 +452,14 @@
 					Security,
 					"-framework",
 					CoreFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.lyrelight.LyrelightTests;
 				PRODUCT_NAME = LyrelightTests;

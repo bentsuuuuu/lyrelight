@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Lyrelight needs Automation permission to read the current track from Spotify and Music.app.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Lyrelight needs System Audio Recording to light the screen edge in time with the music. Audio stays on this Mac.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Benztsuuuuu. Apache-2.0.</string>
 </dict>

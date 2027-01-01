@@ -11,3 +11,6 @@ publish = false
 [lib]
 name = "lyrelight_core"
 crate-type = ["rlib"]
+
+[dependencies]
+rustfft = "6.4"

@@ -8,6 +8,6 @@ final class IdentityTests: XCTestCase {
     }
 
     func testCAbiVersionIsExported() {
-        XCTAssertEqual(lyrelight_c_abi_version(), 1)
+        XCTAssertEqual(lyrelight_c_abi_version(), 2)
     }
 }
