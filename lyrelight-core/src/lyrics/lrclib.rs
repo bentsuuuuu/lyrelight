@@ -50,7 +50,10 @@ impl HttpGet for UreqHttp {
                 "lyrics fetch hosts are only the providers in use".to_string(),
             ));
         }
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .build();
         match agent.get(url).set("User-Agent", user_agent).call() {
             Ok(response) => {
                 let status = response.status();

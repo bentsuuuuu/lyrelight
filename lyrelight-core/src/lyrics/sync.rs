@@ -107,7 +107,7 @@ pub fn query_document(document: &LyricsDocument, position_ms: f64) -> OverlayFra
         words: line.words.clone(),
         word_index,
         fill,
-        estimated: document.estimated,
+        estimated: line.estimated,
         background: line.background,
         agent: line.agent.clone(),
         background_text,

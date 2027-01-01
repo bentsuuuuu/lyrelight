@@ -26,6 +26,8 @@ pub struct LyricLine {
     pub words: Vec<LyricWord>,
     pub agent: Option<String>,
     pub background: bool,
+    /// True when word times were estimated from a line stamp (FR-LY-13).
+    pub estimated: bool,
 }
 
 /// Parsed lyrics ready for estimation and sync.

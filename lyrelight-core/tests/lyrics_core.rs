@@ -39,6 +39,19 @@ fn line_timed_lyrics_are_marked_estimated() {
 }
 
 #[test]
+fn mixed_elrc_keeps_word_timed_lines_unestimated() {
+    let mut document =
+        parse_lyrics("[00:01.00]Plain line timed\n[00:04.00]<00:04.00>Word <00:04.50>timed\n")
+            .unwrap();
+    estimate_line_timed_words(&mut document);
+    assert!(document.lines[0].estimated);
+    assert!(!document.lines[1].estimated);
+    let word_frame = query_document(&document, 4_200.0);
+    assert_eq!(word_frame.line_text, "Word timed");
+    assert!(!word_frame.estimated);
+}
+
+#[test]
 fn line_timed_fill_is_not_a_naive_even_split() {
     let mut document = parse_lyrics("[00:00.00]I everything\n[00:10.00]Later\n").unwrap();
     estimate_line_timed_words(&mut document);
@@ -288,7 +301,7 @@ fn cache_serves_a_track_when_providers_fail() {
 }
 
 #[test]
-fn lrclib_down_does_not_panic_and_checklist_names_the_failure() {
+fn lrclib_unavailable_does_not_panic_and_checklist_names_the_failure() {
     let dir = temp_dir();
     let cache = LyricsCache::open(dir.join("cache.sqlite")).unwrap();
     let lrclib = Arc::new(FakeProvider {

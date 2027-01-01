@@ -28,7 +28,7 @@ impl ProviderError {
     }
 }
 
-/// One lyrics source.
+/// One lyrics provider.
 pub trait LyricsProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;

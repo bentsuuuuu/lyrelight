@@ -69,10 +69,7 @@ pub fn find_matching_file(folder: &Path, query: &LyricsQuery) -> Option<PathBuf>
             .and_then(|stem| stem.to_str())
             .unwrap_or("");
         let stem_norm = normalize(stem);
-        if stem_norm == format!("{artist} - {title}")
-            || stem_norm == format!("{artist}-{title}")
-            || stem_norm == title
-        {
+        if stem_norm == format!("{artist} - {title}") || stem_norm == format!("{artist}-{title}") {
             return Some(path);
         }
         if tag_match.is_none() {
@@ -100,7 +97,6 @@ fn file_tags_match(body: &str, title: &str, artist: &str) -> bool {
     }
     match (file_title, file_artist) {
         (Some(file_title), Some(file_artist)) => file_title == title && file_artist == artist,
-        (Some(file_title), None) => file_title == title,
         _ => false,
     }
 }

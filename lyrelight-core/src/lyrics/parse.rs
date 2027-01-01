@@ -112,6 +112,7 @@ fn parse_lrc(input: &str) -> Result<LyricsDocument, ParseError> {
                 words: line_words,
                 agent: None,
                 background: false,
+                estimated: false,
             });
         }
     }
@@ -362,6 +363,7 @@ fn parse_ttml(input: &str) -> Result<LyricsDocument, ParseError> {
                 words: lead_words,
                 agent: agent.clone(),
                 background: false,
+                estimated: false,
             });
         }
         let bg_text = bg_text.trim().to_string();
@@ -373,6 +375,7 @@ fn parse_ttml(input: &str) -> Result<LyricsDocument, ParseError> {
                 words: bg_words,
                 agent,
                 background: true,
+                estimated: false,
             });
         }
     }
@@ -538,6 +541,7 @@ fn parse_lyricsfile(input: &str) -> Result<LyricsDocument, ParseError> {
                 words: Vec::new(),
                 agent: None,
                 background: false,
+                estimated: false,
             });
             continue;
         }

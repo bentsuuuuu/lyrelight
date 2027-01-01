@@ -22,6 +22,7 @@ pub fn prepare_document(document: &mut LyricsDocument) {
         for i in 0..document.lines.len() {
             if document.lines[i].words.is_empty() && !document.lines[i].text.trim().is_empty() {
                 estimate_line(&mut document.lines, i, false);
+                document.lines[i].estimated = true;
                 document.estimated = true;
             }
         }
@@ -40,10 +41,11 @@ pub fn prepare_document(document: &mut LyricsDocument) {
         if document.lines[i].words.is_empty() {
             let capped = !explicit_blank_ends.get(i + 1).copied().unwrap_or(false);
             estimate_line(&mut document.lines, i, capped);
+            document.lines[i].estimated = true;
         }
     }
     document.timing = TimingKind::Word;
-    document.estimated = true;
+    document.estimated = document.lines.iter().any(|line| line.estimated);
 }
 
 /// Estimate word times for one line-timed document already split into lines.

@@ -202,7 +202,7 @@ final class LyricsController: ObservableObject {
             position = clock.positionMs + Double(elapsed)
         }
         // Seek snap: if now-playing jumped, follow it immediately.
-        if abs(position - nowPlaying.displayedPositionMs) > 350 {
+        if abs(position - nowPlaying.displayedPositionMs) > 300 {
             position = nowPlaying.displayedPositionMs
         }
         frame = engine.queryAt(positionMs: position)
