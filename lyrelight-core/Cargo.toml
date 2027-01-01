@@ -1,0 +1,13 @@
+[package]
+name = "lyrelight-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Portable Lyrelight core. Lyrics providers live as modules in this crate."
+publish = false
+
+[lib]
+name = "lyrelight_core"
+crate-type = ["rlib"]

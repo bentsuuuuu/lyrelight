@@ -1,0 +1,5 @@
+[bindings.swift]
+module_name = "LyrelightCore"
+ffi_module_name = "LyrelightCoreFFI"
+ffi_module_filename = "LyrelightCoreFFI"
+omit_localized_error_conformance = false

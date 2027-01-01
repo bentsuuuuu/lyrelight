@@ -1,0 +1,17 @@
+[package]
+name = "lyrelight-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "UniFFI scaffolding and C ABI for the Lyrelight macOS shell."
+publish = false
+
+[lib]
+name = "lyrelight_ffi"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+lyrelight-core.workspace = true
+uniffi.workspace = true
