@@ -8,7 +8,7 @@ Throwaway spike code for [issue #10](https://github.com/bentsuuuuu/lyrelight/iss
 
 - **Do NOT use `ICU4X Dictionary` (`new_dictionary`)**: it splits inside Thai extended grapheme clusters (**52 grapheme splits** across 10 real songs, detaching tone marks/vowels like `ญาญ | ่ | า` and `โทรม | า | หา`), which breaks Thai rendering/highlighting.
 - **Do NOT use raw system `ICU4C Dictionary` (`libicucore` / `libicuuc`)** as the primary engine: UAX #29 glues unspaced Thai+English (`คิดถึงyouตลอด`, `เปิดSpotifyฟัง`, `กันforever`) and shatters out-of-vocabulary Thai names, slang, and Isan dialect mid-syllable (`แม่ | ง`, `แบ | มร้ | อง`, `ต๊า | ชไม่`, `เฮ็ | ดกัน`).
-- **Do NOT use naive even-by-segment timing (`raw_dur / N`)**: within-line word lengths vary `2.0x` (p50) to `3.0x` (p90), producing `181 ms` p50 / `726 ms` p95 boundary drift relative to phonetic-length weighting, and **5.8% of real LRCLIB lines** end in unclosed instrumental gaps where naive even splitting crawls at `1.0–2.0 s/word`. Use **phonetic-weighted proportional fill + active-window gap capping**.
+- **Do NOT use naive even-by-segment timing (`raw_dur / N`)**: within-line word lengths vary `2.0x` (p50) to `3.0x` (p90), producing `182 ms` p50 / `726 ms` p95 boundary drift relative to phonetic-length weighting, and **5.8% of real LRCLIB lines** end in unclosed instrumental gaps where naive even splitting crawls at `1.0–2.0 s/word`. Use **phonetic-weighted proportional fill + active-window gap capping**.
 - **Critical upstream `icu_segmenter 2.1.2` bug caught**: `WordBreakIterator::is_word_like()` returns `false` (`WordType::None`) on the **final Thai word of every contiguous Thai run** once `result_cache` drains (**349 / 4,443 words = 7.9%** across the 10-song corpus!). v1 **must** classify word-likeness from Unicode character properties instead of calling `iter.is_word_like()`.
 
 ---
@@ -34,13 +34,22 @@ Evaluated across **10 real Thai synced-LRC tracks from LRCLIB** (**638 non-empty
 
 ## 1. Engine Comparison (Three ICU Engines from Rust)
 
-Measured on Linux x86_64 (`rustc 1.83.0`, `--release`, system `libicuuc.so.74` / ICU 74.2, `icu_segmenter 2.1.2`):
+Segmentation counts, grapheme splits, `is_word_like()` false negatives, and pairwise agreement are **identical** on both hosts:
 
-| Engine | Raw Segs | Word Tokens | PostTok (v1 rules) | Raw 1-Char Thai | Post 1-Char Thai | Grapheme Splits | `is_word_like()` False Negatives | Speed (`µs/line`) | Cost per ~64-line Song | Stripped LTO Binary Delta |
+- Linux x86_64 cloud VM (`rustc 1.83.0`, `--release`, system `libicuuc.so.74` / ICU 74.2, `icu_segmenter 2.1.2`)
+- Bare-metal Mac mini (`pigrabb@Sirimongkons-Mac-mini`, `--release`, system `/usr/lib/libicucore.A.dylib`; owner HITL run on 2027-01-01)
+
+| Engine | Raw Segs | Word Tokens | PostTok (v1 rules) | Raw 1-Char Thai | Post 1-Char Thai | Grapheme Splits | `is_word_like()` False Negatives | Linux speed | Mac mini speed | Stripped LTO Binary Delta |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **ICU4X LSTM (`new_lstm`/`auto`)** | 5,037 | 4,443 | 4,412 | 12 | **2** (`ม.` abbrev) | **0** | 349 (7.9% — bug!) | 198.0 µs | **12.6 ms** | **+372 KiB** (`new_lstm`) / +2.27 MiB (`new_auto`) |
-| **ICU4X Dictionary (`new_dictionary`)** | 5,131 | 4,537 | 4,435 | 26 | 2 | **52** (broken!) | 352 (7.8% — bug!) | 6.9 µs | 0.44 ms | — |
-| **ICU4C Dictionary (`libicuuc.so.74`)** | 5,034 | 4,442 | 4,411 | 12 | 0 | **0** | 0 | 13.9 µs | 0.89 ms | System dylib (OS-dependent) |
+| **ICU4X LSTM (`new_lstm`/`auto`)** | 5,037 | 4,443 | 4,412 | 12 | **2** (`ม.` abbrev) | **0** | 349 (7.9% — bug!) | 132–198 µs/line · 8.4–12.6 ms/song | **82.6 µs/line · 5.27 ms/song** | **+372 KiB** (`new_lstm`) / +2.27 MiB (`new_auto`) |
+| **ICU4X Dictionary (`new_dictionary`)** | 5,131 | 4,537 | 4,435 | 26 | 2 | **52** (broken!) | 352 (7.8% — bug!) | 5.0–6.9 µs/line · 0.32–0.44 ms/song | 3.07 µs/line · 0.20 ms/song | — |
+| **ICU4C Dictionary (system)** | 5,034 | 4,442 | 4,411 | 12 | 0 | **0** | 0 | 8.8–13.9 µs/line · 0.56–0.89 ms/song | 10.5 µs/line · 0.67 ms/song | System dylib (OS-dependent) |
+
+Host notes from the Mac mini run:
+- `cargo test --release`: **6/6 passed**.
+- ICU4C loaded from `/usr/lib/libicucore.A.dylib` with unversioned symbols; Thai dictionary output matched Linux ICU 74.2 exactly (`5,034` raw segs / `4,442` word tokens / `0` grapheme splits).
+- The 10 LRCLIB tracks fetched successfully and produced the same `638` / `616` / `46` corpus counts.
+- Edge-case splits (names, unspaced Thai+English, stretched vowels, `ๆ`, slang, Isan) matched the Linux transcript line-for-line, including the v1 rule repairs (`แถวจตุจัก | ร` → `แถวจตุจักร`, `รัก | เธอ | มา | ก` → `รัก | เธอ | มาก`).
 
 Pairwise exact line-level boundary agreement across all 638 lines:
 - `icu4x-lstm` vs `icu4c-dict`: **380 / 638 (59.6%)** — most differences are benign compound granularity (`คิด | ถึง` vs `คิดถึง`, `ไม่ | มี` vs `ไม่มี`, `เท่า | นั้น` vs `เท่านั้น`), while on OOV lyrics (names, slang, Isan, unspaced English) LSTM is markedly cleaner.
@@ -51,7 +60,7 @@ Pairwise exact line-level boundary agreement across all 638 lines:
 **Yes.** Across ballads, pop, rock, rap, and Luk Thung, **ICU4X LSTM** produces ~5–9.6 natural word/syllable units per line (`6.92` avg) with **zero grapheme-cluster breaks**:
 - On standard Thai lyrics, LSTM tends to split frequent two-syllable compounds slightly finer (`คิด | ถึง`, `ไม่ | มี`, `เท่า | นั้น`, `ทำ | ให้`) than dictionary ICU (`คิดถึง`, `ไม่มี`, `เท่านั้น`, `ทำให้`). For **karaoke fill**, splitting at syllable/morpheme boundaries like `คิด | ถึง` actually tracks sung melody beats *better* than jumping over a 2-syllable block at once.
 - On **11 / 4,443 tokens (0.25%)**, LSTM over-glues 3–4 syllables into a long chunk (e.g. `ทนทุกข์ทรมาน`, `ฟ้าท้าทายใจ`, `เท่าไรลบภาพ`, `ตัวโคตรมิดชิด`). In **L1 Karaoke fill** (smooth left-to-right progressive colour sweep), a longer chunk still fills continuously across its glyphs without visual breakage when weighted by phonetic length.
-- Runtime cost (`12.6 ms` for an entire song, run once when a track loads) is negligible compared to the lyrics-latency target (`PF-06`) and adds **zero per-frame CPU** during playback.
+- Runtime cost (`5.27 ms` per song on the Mac mini, `8.4–12.6 ms` on the Linux VM; run once when a track loads) is negligible compared to the lyrics-latency target (`PF-06`) and adds **zero per-frame CPU** during playback.
 
 ---
 
@@ -61,10 +70,12 @@ Analyzed across **636 timed lines** in the 10-song corpus (using `ICU4X LSTM + v
 
 | Metric | min | p10 | p50 | p90 | p95 | max |
 |---|---:|---:|---:|---:|---:|---:|
-| **EvenRaw** token duration (ms) | 106 | 184 | 415 | 802 | 955 | 2,270 |
-| **WeightedRaw** token duration (ms) | 77 | 163 | 396 | 858 | 1,022 | 3,189 |
-| **WeightedGapCapped** token duration (ms) | 77 | 163 | 396 | 794 | 1,010 | 3,189 |
-| **Max Even vs Weighted start shift** per line (ms) | 0 | 56 | **181** | **572** | **726** | **2,019** |
+| **EvenRaw** token duration (ms) | 106 | 187 | 415 | 811 | 978 | 2,270 |
+| **WeightedRaw** token duration (ms) | 77 | 163 | 396 | 859 | 1,031 | 3,189 |
+| **WeightedGapCapped** token duration (ms) | 77 | 163 | 396 | 795 | 1,010 | 3,189 |
+| **Max Even vs Weighted start shift** per line (ms) | 0 | 56 | **182** | **570** | **726** | **2,019** |
+
+These timing percentiles matched on the Mac mini HITL run and on a fresh Linux re-run of the same 10 cached LRCLIB tracks.
 
 Two concrete visual artifacts appear with naive even splitting (`raw_dur / N`):
 
