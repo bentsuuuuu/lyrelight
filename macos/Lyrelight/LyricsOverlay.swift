@@ -14,9 +14,10 @@ final class LyricsOverlayPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = true
-        level = .screenSaver
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         isFloatingPanel = true
+        // isFloatingPanel resets the level to .floating; set screenSaver after.
+        level = .screenSaver
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         animationBehavior = .none
