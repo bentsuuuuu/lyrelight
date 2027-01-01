@@ -1,6 +1,12 @@
 import XCTest
 @testable import Lyrelight
 
+/// The test target also compiles UniFFI Swift, so FFI types are named through
+/// the app module to match `PlayerSource`.
+private typealias PlayerObservation = Lyrelight.PlayerObservation
+private typealias TrackSnapshot = Lyrelight.TrackSnapshot
+private typealias PlayerId = Lyrelight.PlayerId
+
 final class FakePlayerSource: PlayerSource, @unchecked Sendable {
     var observations: [PlayerObservation]
     var artwork: Data?
@@ -32,7 +38,7 @@ final class FakePlayerSource: PlayerSource, @unchecked Sendable {
 @MainActor
 final class NowPlayingTests: XCTestCase {
     func testPollIntervalExportedFromCoreIs500Ms() {
-        XCTAssertEqual(playbackPollIntervalMs(), 500)
+        XCTAssertEqual(Lyrelight.playbackPollIntervalMs(), 500)
     }
 
     func testAutomationCheckInvokesDetermineOffTheMainThread() {
