@@ -7,6 +7,7 @@ struct DisplayInfo: Equatable {
     var frame: CGRect
 }
 
+@MainActor
 enum DisplayCatalog {
     static func attached() -> [DisplayInfo] {
         NSScreen.screens.compactMap { screen in

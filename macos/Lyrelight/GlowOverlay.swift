@@ -1,5 +1,6 @@
 import AppKit
 
+@MainActor
 final class GlowOverlayPanel: NSPanel {
     init(frame: NSRect) {
         super.init(
@@ -25,6 +26,7 @@ final class GlowOverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+@MainActor
 final class GlowOverlayManager {
     private let metal: SharedGlowMetal
     private var panels: [(panel: GlowOverlayPanel, view: GlowMetalView)] = []
@@ -41,7 +43,6 @@ final class GlowOverlayManager {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        teardown()
     }
 
     func rebuild(target: DisplayTarget) {

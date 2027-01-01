@@ -11,7 +11,7 @@ struct GlowUniforms {
     var colorB: SIMD4<Float>
 }
 
-final class SharedGlowMetal {
+final class SharedGlowMetal: @unchecked Sendable {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
