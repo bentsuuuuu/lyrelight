@@ -31,8 +31,11 @@ final class GlowAudioPipeline: @unchecked Sendable {
         dsp = engine
         lock.unlock()
         let session = ProcessTapSession(ring: ring)
-        session.onPermission = { [weak self] permission in
-            self?.onPermission?(permission)
+        session.onPermissionAllowed = { [weak self] in
+            self?.onPermission?(.allowed)
+        }
+        session.onTapFailed = { [weak self] status in
+            self?.onPermission?(SystemAudioPermissionProbe.permission(fromTapStatus: status, started: false))
         }
         session.onSampleRateChanged = { [weak self] rate in
             guard let self else { return }

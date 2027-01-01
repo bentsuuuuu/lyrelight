@@ -82,12 +82,12 @@ jobs:
           fi
       - name: System audio tap uses Core Audio, not ScreenCaptureKit or the mic
         run: |
-          tap_files="macos/Lyrelight/ProcessTapSession.swift macos/Lyrelight/GlowTapIOProc.c macos/Lyrelight/GlowTapIOProc.h macos/Lyrelight/GlowAudioPipeline.swift"
+          tap_files="macos/Lyrelight/ProcessTapSession.m macos/Lyrelight/ProcessTapSession.h macos/Lyrelight/GlowTapIOProc.c macos/Lyrelight/GlowTapIOProc.h macos/Lyrelight/GlowAudioPipeline.swift"
           if grep -nE 'ScreenCaptureKit|AVCaptureDevice|AVAudioEngine' $tap_files; then
             echo "Process tap path must not use ScreenCaptureKit or microphone capture"
             exit 1
           fi
-          grep -q 'AudioHardwareCreateProcessTap' macos/Lyrelight/ProcessTapSession.swift
+          grep -q 'AudioHardwareCreateProcessTap' macos/Lyrelight/ProcessTapSession.m
           grep -q 'NSAudioCaptureUsageDescription' macos/Lyrelight/Info.plist
       - name: AEDeterminePermissionToAutomateTarget stays off the main thread
         run: |

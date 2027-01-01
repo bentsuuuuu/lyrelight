@@ -83,7 +83,7 @@ final class GlowPolicyTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Lyrelight")
-        let files = ["ProcessTapSession.swift", "GlowTapIOProc.c", "GlowTapIOProc.h", "Info.plist"]
+        let files = ["ProcessTapSession.m", "ProcessTapSession.h", "GlowTapIOProc.c", "GlowTapIOProc.h", "Info.plist"]
         for name in files {
             let text = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
             XCTAssertFalse(text.contains("import ScreenCaptureKit"), name)
