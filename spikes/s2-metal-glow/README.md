@@ -120,7 +120,9 @@ PF-03 still passes with every driver detecting silence itself (0 callbacks, 0 co
 
 **Verdict: no variant keeps both G1 and G8 within 2.4% on two displays, or on one display.** Frame rate still helps: 30 Hz roughly halves CPU versus 60 Hz, and skipping unchanged frames is the cheapest 30 Hz row. Moving off the main thread and lean encode do not close the gap.
 
-**The S2 baseline did not reproduce.** This run's display-link 60 Hz row is about 14.2%, against 7.45% / 7.35% in the S2 run of 2026-12-28, at the same ~125 callbacks/s. Encode p50 is 0.16–0.17 ms (S2: 0.08–0.11 ms) and G1 GPU p50 is 1.22 ms (S2: 0.48 ms). The lever ranking inside this run still stands. Absolute comparison with the S2 numbers, and any budget rewrite, wait until the original S2 `--benchmark` is re-run on this Mac.
+**The 2026-12-28 S2 CPU numbers did not reproduce.** The same S2 code and flags, re-run on 2027-01-01, measured **10.36%** (G1) and **9.34%** (G8) for border-frame, against 7.45% / 7.35% four days earlier. GPU p50 matched the first run (G1 0.48 ms, G8 1.98 ms). The #24 matrix baseline on the same day was about 14.2%, and its G1 GPU p50 was 1.22 ms, so that matrix sat above even the same-day S2 re-run. CPU on this Mac moves by several points between sessions. The lever ranking inside the matrix still stands: 30 Hz is roughly half of 60 Hz, and the cheapest two-display row is still about 5.1%, more than double the 2.4% budget.
+
+The re-run's FR-LD-08 and fullscreen checks failed only because screen-capture permission was declined (`could not create image from display`, edge luma 0). Those checks had already passed on 2026-12-28. Silent idle still passed (0.018%, 0 callbacks).
 
 `CAMetalDisplayLink` produced frames on the M2 (metal-link rows are not 0 FPS), so the VM shadow stall did not show up in this matrix. Whether the shadow workaround is what kept it alive was not checked separately.
 
