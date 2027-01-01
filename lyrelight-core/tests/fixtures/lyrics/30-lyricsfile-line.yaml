@@ -1,0 +1,15 @@
+version: '1.0'
+metadata:
+  title: Line Timed
+  artist: Fixture
+  album: Tests
+  duration_ms: 10000
+  instrumental: false
+  language: en
+lines:
+- text: First line
+  start_ms: 1000
+  end_ms: 2500
+- text: Second line
+  start_ms: 2500
+  end_ms: 4000

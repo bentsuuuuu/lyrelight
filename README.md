@@ -32,7 +32,17 @@ xcodebuild -project macos/Lyrelight.xcodeproj -scheme Lyrelight -configuration D
 
 The app is an accessory process: menu bar, no Dock icon. The menu-bar popover shows the current Spotify or Music.app track, artwork, play/pause, and seek, plus a status checklist. Quit from the popover.
 
-Grant **Automation** for Spotify and Music.app when macOS asks. `AEDeterminePermissionToAutomateTarget` runs off the main thread. Live track-change, artwork, and permission-revoke checks need a Mac with those players.
+When a Spotify or Music.app track is playing, Lyrelight shows synced lyrics on a click-through overlay in the default **L1 Karaoke fill** style. Lyrics providers are modules inside `lyrelight-core`. The popover can enable, disable, and reorder Local LRC and LRCLIB. A matching `.lrc` / `.elrc` file in the local folder wins. LRCLIB is the last fallback.
+
+Grant **Automation** for Spotify and Music.app when macOS asks. `AEDeterminePermissionToAutomateTarget` runs off the main thread. Live track-change, artwork, permission-revoke, overlay, seek-to-2:00, airplane-mode cache, and Keynote fullscreen checks need a Mac with those players.
+
+## Network hosts (NFR-PV-02)
+
+Default lyrics fetches call only:
+
+- `lrclib.net` — LRCLIB `/api/get`
+
+Artwork is read from Spotify or Music.app on this Mac. There is no telemetry.
 
 ## Tests
 
@@ -42,7 +52,7 @@ cargo test --workspace
 cargo deny check licenses
 ```
 
-Xcode unit tests cover the popover controller with a fake player source. They do not launch Spotify or Music.app.
+Xcode unit tests cover the popover controller with a fake player source and the click-through overlay panel flags. They do not launch Spotify, Music.app, or Keynote.
 
 ## License
 

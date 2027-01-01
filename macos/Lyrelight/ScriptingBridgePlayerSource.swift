@@ -113,6 +113,23 @@ final class ScriptingBridgePlayerSource: PlayerSource, @unchecked Sendable {
         }
     }
 
+    func readPlaybackClock(player: PlayerId) -> (positionMs: Double, playing: Bool)? {
+        let supported = SupportedPlayer.from(player)
+        guard Self.isRunning(supported) else { return nil }
+        switch supported {
+        case .spotify:
+            let app = spotifyApp() as SpotifyApplication
+            let position = (app.playerPosition ?? 0) * 1000.0
+            let playing = app.playerState == Self.statePlaying
+            return (position, playing)
+        case .music:
+            let app = musicApp() as MusicApplication
+            let position = (app.playerPosition ?? 0) * 1000.0
+            let playing = app.playerState == Self.statePlaying
+            return (position, playing)
+        }
+    }
+
     private func observe(player: SupportedPlayer, promptForAutomation: Bool) -> PlayerObservation {
         guard Self.isRunning(player) else {
             lastMeta[player] = nil
