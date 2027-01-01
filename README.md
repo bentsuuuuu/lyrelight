@@ -30,14 +30,19 @@ Or from the command line:
 xcodebuild -project macos/Lyrelight.xcodeproj -scheme Lyrelight -configuration Debug build
 ```
 
-The app is an accessory process: menu bar, no Dock icon. Quit from the menu.
+The app is an accessory process: menu bar, no Dock icon. The menu-bar popover shows the current Spotify or Music.app track, artwork, play/pause, and seek, plus a status checklist. Quit from the popover.
+
+Grant **Automation** for Spotify and Music.app when macOS asks. `AEDeterminePermissionToAutomateTarget` runs off the main thread. Live track-change, artwork, and permission-revoke checks need a Mac with those players.
 
 ## Tests
 
 ```bash
 cargo test -p lyrelight-core
+cargo test --workspace
 cargo deny check licenses
 ```
+
+Xcode unit tests cover the popover controller with a fake player source. They do not launch Spotify or Music.app.
 
 ## License
 

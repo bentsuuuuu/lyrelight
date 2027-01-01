@@ -7,18 +7,18 @@ struct LyrelightApp: App {
 
     var body: some Scene {
         MenuBarExtra(productName(), systemImage: "music.note") {
-            Text(productName())
-            Divider()
-            Button("Quit \(productName())") {
-                NSApplication.shared.terminate(nil)
-            }
-            .keyboardShortcut("q")
+            PopoverView(controller: appDelegate.controller)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let controller = NowPlayingController(source: ScriptingBridgePlayerSource())
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        controller.start()
     }
 }

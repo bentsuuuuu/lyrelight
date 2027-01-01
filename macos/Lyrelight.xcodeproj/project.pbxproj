@@ -118,7 +118,6 @@
 				A10000000000000000000026 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				A10000000000000000000012 /* Generated */,
 				A10000000000000000000021 /* LyrelightTests */,
 			);
 			name = LyrelightTests;
@@ -399,6 +398,8 @@
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Lyrelight/Lyrelight-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Lyrelight.app/Contents/MacOS/Lyrelight";
+				BUNDLE_LOADER = "$(TEST_HOST)";
 			};
 			name = Debug;
 		};
@@ -435,6 +436,8 @@
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Lyrelight/Lyrelight-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Lyrelight.app/Contents/MacOS/Lyrelight";
+				BUNDLE_LOADER = "$(TEST_HOST)";
 			};
 			name = Release;
 		};
