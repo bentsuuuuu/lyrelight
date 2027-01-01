@@ -22,7 +22,7 @@ jobs:
         os: [macos-26, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust 1.88
         run: |
           rustup toolchain install 1.88.0 --profile minimal
@@ -34,7 +34,7 @@ jobs:
     name: macos-app
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust 1.88
         run: |
           rustup toolchain install 1.88.0 --profile minimal
@@ -87,7 +87,7 @@ jobs:
     name: cargo-deny licenses
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust 1.88
         run: |
           rustup toolchain install 1.88.0 --profile minimal
@@ -101,7 +101,7 @@ jobs:
     name: core coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust 1.88
         run: |
           rustup toolchain install 1.88.0 --profile minimal --component llvm-tools-preview
