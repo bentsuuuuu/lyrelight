@@ -61,7 +61,9 @@ final class OverlayPanelManager {
     private var windowLevel: OverlayWindowLevel
     private var hideFromScreenShare: Bool
     private var simulatedDisplays: Int
+    private(set) var maxDisplays: Int
     private var isActiveRendering: Bool = false
+    private let sharedTimer = SharedFrameTimer()
 
     init(
         metalContext: SharedMetalContext,
@@ -70,6 +72,7 @@ final class OverlayPanelManager {
         windowLevel: OverlayWindowLevel,
         hideFromScreenShare: Bool,
         simulatedDisplays: Int,
+        maxDisplays: Int = 0,
         logger: SpikeLogger
     ) {
         self.metalContext = metalContext
@@ -78,6 +81,7 @@ final class OverlayPanelManager {
         self.windowLevel = windowLevel
         self.hideFromScreenShare = hideFromScreenShare
         self.simulatedDisplays = simulatedDisplays
+        self.maxDisplays = maxDisplays
         self.logger = logger
         self.telemetry = FrameTelemetry()
 
@@ -97,7 +101,7 @@ final class OverlayPanelManager {
     func rebuildPanels() {
         teardownPanels()
 
-        let screens = NSScreen.screens
+        let screens = maxDisplays > 0 ? Array(NSScreen.screens.prefix(maxDisplays)) : NSScreen.screens
         for (idx, screen) in screens.enumerated() {
             let label = "display-\(idx) (\(Int(screen.frame.width))x\(Int(screen.frame.height))@\(Int(screen.backingScaleFactor))x)"
             let slot = createSlot(screen: screen, label: label, isSimulated: false)
@@ -109,8 +113,9 @@ final class OverlayPanelManager {
 
         // If running on a single-display VM and --simulate-displays N > screens.count,
         // create additional full-size Metal overlay panels to stress-test multi-display GPU/CPU load.
-        if simulatedDisplays > screens.count, let baseScreen = screens.first {
-            for simIdx in screens.count..<simulatedDisplays {
+        let simulatedTarget = maxDisplays > 0 ? min(simulatedDisplays, maxDisplays) : simulatedDisplays
+        if simulatedTarget > screens.count, let baseScreen = screens.first {
+            for simIdx in screens.count..<simulatedTarget {
                 let label = "simulated-display-\(simIdx) (\(Int(baseScreen.frame.width))x\(Int(baseScreen.frame.height))@\(Int(baseScreen.backingScaleFactor))x)"
                 let slot = createSlot(screen: baseScreen, label: label, isSimulated: true)
                 slots.append(slot)
@@ -140,13 +145,24 @@ final class OverlayPanelManager {
             telemetry: telemetry,
             displayLabel: label
         )
+        view.onSilence = { [weak self] in
+            self?.handleSilenceDetected()
+        }
         panel.contentView = view
         panel.setFrame(screen.frame, display: true)
         panel.orderFrontRegardless()
         return DisplaySlot(label: label, screen: screen, isSimulated: isSimulated, panel: panel, view: view)
     }
 
+    /// Limits panels to the first `count` displays (0 = all) and rebuilds them if that changes.
+    func setMaxDisplays(_ count: Int) {
+        guard count != maxDisplays else { return }
+        maxDisplays = count
+        rebuildPanels()
+    }
+
     func teardownPanels() {
+        sharedTimer.stop()
         for slot in slots {
             slot.view.stopCompletely()
             slot.panel.orderOut(nil)
@@ -157,15 +173,46 @@ final class OverlayPanelManager {
 
     func startRendering() {
         isActiveRendering = true
+        if settings.driver != .sharedTimer {
+            sharedTimer.stop()
+        }
         for slot in slots {
             slot.view.startRendering()
+        }
+        if settings.driver == .sharedTimer {
+            let renderers = slots.compactMap { $0.view.renderer }
+            sharedTimer.start(fps: settings.targetFPS) { now in
+                for renderer in renderers {
+                    if renderer.tick(now: now) == .silent { break }
+                }
+            }
         }
     }
 
     func enterSilentIdle() {
         isActiveRendering = false
+        sharedTimer.stop()
         for slot in slots {
             slot.view.enterSilentIdle()
+        }
+    }
+
+    private func stopAllDrivers() {
+        sharedTimer.stop()
+        for slot in slots {
+            slot.view.stopCompletely()
+        }
+    }
+
+    /// Any driver that sees silence lands here on the main thread; every display idles together.
+    private func handleSilenceDetected() {
+        guard isActiveRendering else { return }
+        enterSilentIdle()
+        if envelopeGenerator.mode == .cycle {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.2) { [weak self] in
+                guard let self, self.envelopeGenerator.mode == .cycle, !self.isActiveRendering else { return }
+                self.startRendering()
+            }
         }
     }
 
@@ -176,9 +223,19 @@ final class OverlayPanelManager {
     }
 
     func updateSettings(_ mutate: (inout RenderSettings) -> Void) {
+        let old = settings
         mutate(&settings)
+        let driverChanged = old.driver != settings.driver
+        let timerRateChanged = settings.driver == .sharedTimer && old.targetFPS != settings.targetFPS
+        let wasActive = isActiveRendering
+        if wasActive && driverChanged {
+            stopAllDrivers()
+        }
         for slot in slots {
             slot.view.settings = settings
+        }
+        if wasActive && (driverChanged || timerRateChanged) {
+            startRendering()
         }
     }
 
@@ -196,7 +253,7 @@ final class OverlayPanelManager {
     var isHiddenFromScreenShare: Bool { hideFromScreenShare }
 
     var anyDisplayLinkRunning: Bool {
-        slots.contains { $0.view.isDisplayLinkRunning }
+        sharedTimer.isRunning || slots.contains { $0.view.isDisplayLinkRunning }
     }
 
     @objc private func handleScreenParametersChanged(_ notification: Notification) {

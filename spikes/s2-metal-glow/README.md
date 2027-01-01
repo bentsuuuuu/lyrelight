@@ -55,6 +55,88 @@ Even split per display (about 3.7% each), one display would still be over both t
 2. **G8 is about 4× heavier than G1 on the GPU** (`1.97` vs `0.48 ms` p50), but its worst p95 of `3.9 ms` still fits inside a 10 ms frame at 100 Hz. At `0.5×`, G8 drops to about G1's native cost.
 3. **PF-03 holds on real hardware**: no callbacks or command buffers run during silence.
 
+## Ticket #24: CPU levers for NFR-PF-02
+
+[#24](https://github.com/bentsuuuuu/lyrelight/issues/24) asks whether Glow can get under the 2.4% M2 budget. The spike now has four levers:
+
+| Flag | What it changes |
+| --- | --- |
+| `--driver display-link` | One `CADisplayLink` per display on the main thread (the S2 baseline). |
+| `--driver metal-link` | One `CAMetalDisplayLink` per display on a dedicated render thread. |
+| `--driver shared-timer` | One `DispatchSourceTimer` for every display on a background queue, not locked to vsync. |
+| `--fps N` | Frame rate requested from the driver. |
+| `--lean` | Reuses the render pass descriptor and adds a GPU completion handler on every 8th frame only (each handler wakes a Metal callback thread). |
+| `--skip-epsilon E` | Skips a frame when beat and loudness both moved less than `E` since the last rendered frame, for at most 0.25 s. |
+| `--max-displays N` | Panels on the first `N` displays only. |
+
+The interactive menu has the same options under **Frame Driver**, so you can judge whether 30 Hz still looks smooth.
+
+Run the whole matrix (7 variants × G1/G8 × all displays/one display, then PF-03 per driver, about 5 minutes at 8 s per phase):
+
+```bash
+./spikes/s2-metal-glow/scripts/run-spike.sh --pf02-matrix --phase-seconds 8 --out /tmp/lyrelight-pf02-m2
+cat /tmp/lyrelight-pf02-m2/pf02-matrix.txt
+```
+
+### VM results (macOS 26.6.2 Cloud VM, 2 × `1280x800@1x` at 60 Hz, one simulated)
+
+Two displays, CPU as a share of one core, budget 2.4%:
+
+| Variant | G1 | G8 | FPS/disp |
+| --- | ---: | ---: | ---: |
+| S2 baseline: display-link 60 Hz | 4.41% | 5.16% | 60 |
+| display-link 60 Hz lean | 4.74% | 4.99% | 60 |
+| metal-link 60 Hz lean | 4.78% | 4.87% | 60 |
+| display-link 30 Hz lean | 2.39% | 2.40% | 30 |
+| metal-link 30 Hz lean | 2.28% | 2.55% | 30 |
+| **shared-timer 30 Hz lean** | **2.12%** | **2.27%** | 30 |
+| **metal-link 30 Hz lean skip** | **2.19%** | **2.32%** | 27.6 |
+
+PF-03 still passes with every driver detecting silence itself (0 callbacks, 0 command buffers, 0.005–0.02% CPU).
+
+What the VM says:
+
+1. **Frame rate is the lever that matters.** Halving it roughly halves CPU. Lean encode and moving off the main thread change little at 60 Hz.
+2. At 30 Hz, the shared timer is the cheapest driver: one wakeup per frame for all displays instead of one per display.
+3. The VM numbers are not the verdict. Its GPU is paravirtual and its displays are 60 Hz, while the M2 has 100 Hz and 75 Hz panels and about 4× the pixels. The M2 matrix decides #24.
+
+### Bare-metal M2 matrix (2027-01-01, macOS 27.2 `26B123`)
+
+Same Mac mini and two displays as the S2 run above. 8 s per phase, 2.4% budget, CPU as a share of one core.
+
+| Variant (two displays) | G1 | G8 | FPS/disp |
+| --- | ---: | ---: | ---: |
+| S2 baseline: display-link 60 Hz | 14.21% | 14.37% | 62.5 |
+| display-link 60 Hz lean | 11.78% | 14.05% | 58–62 |
+| metal-link 60 Hz lean | 13.52% | 10.84% | 62.5 |
+| display-link 30 Hz lean | 7.70% | 7.63% | 29.2 |
+| metal-link 30 Hz lean | 6.12% | 7.01% | 29.2 |
+| shared-timer 30 Hz lean | 5.74% | 5.66% | 30.0 |
+| **metal-link 30 Hz lean skip** | **5.07%** | **5.19%** | 26.6 |
+
+One display (the 3440×1440 panel): the S2 baseline is 6.67% / 6.61% at 50 FPS/disp (`CADisplayLink` at a requested 60 Hz lands on 50 Hz of a 100 Hz panel). The cheapest one-display row is metal-link 30 Hz lean skip at 3.22% / 3.12%.
+
+PF-03 still passes with every driver detecting silence itself (0 callbacks, 0 command buffers, 0.017–0.031% CPU).
+
+**Verdict: no variant keeps both G1 and G8 within 2.4% on two displays, or on one display.** Frame rate still helps: 30 Hz roughly halves CPU versus 60 Hz, and skipping unchanged frames is the cheapest 30 Hz row. Moving off the main thread and lean encode do not close the gap.
+
+**The 2026-12-28 S2 CPU numbers did not reproduce.** The same S2 code and flags, re-run on 2027-01-01, measured **10.36%** (G1) and **9.34%** (G8) for border-frame, against 7.45% / 7.35% four days earlier. GPU p50 matched the first run (G1 0.48 ms, G8 1.98 ms). The #24 matrix baseline on the same day was about 14.2%, and its G1 GPU p50 was 1.22 ms, so that matrix sat above even the same-day S2 re-run. CPU on this Mac moves by several points between sessions. The lever ranking inside the matrix still stands: 30 Hz is roughly half of 60 Hz, and the cheapest two-display row is still about 5.1%, more than double the 2.4% budget.
+
+The re-run's FR-LD-08 and fullscreen checks failed only because screen-capture permission was declined (`could not create image from display`, edge luma 0). Those checks had already passed on 2026-12-28. Silent idle still passed (0.018%, 0 callbacks).
+
+`CAMetalDisplayLink` produced frames on the M2 (metal-link rows are not 0 FPS), so the VM shadow stall did not show up in this matrix. Whether the shadow workaround is what kept it alive was not checked separately.
+
+**HITL:** the owner judged 30 Hz smooth enough on both displays for G1 and G8 (2027-01-01).
+
+### Decision (2027-01-01)
+
+The owner chose to keep Glow at 60 Hz and raise the budget instead of dropping the frame rate. New NFR-PF-02: Glow alone **≤ 16% of one core on the M2 rig**, which is about **≤ 20% on M1** under the map's rule that the M2 budget is about 20% tighter. The highest two-display 60 Hz row in the matrix was 14.37%. Under this ceiling the 60 Hz baseline meets PF-02. The SRS file is not in this repo, so the owner still has to paste the new target into the SRS. NFR-PF-01 (Glow + Lyrics ≤ 5% on M1) is now tighter than Glow alone and needs its own decision.
+
+### Known quirks
+
+- **`CAMetalDisplayLink` stalls on a shadowless panel (VM).** When the link starts after the panel is on screen and `hasShadow = false`, the window server never presents its first 2–4 drawables and the link stops calling back. `startRendering` turns the shadow on for one run-loop turn as a workaround. Check on the M2 whether it is still needed.
+- **The benchmark starts from a run-loop `Timer`**, not a main-queue block. Otherwise the runner's nested `RunLoop.main.run(until:)` never drains the main queue, and drivers that report silence with `DispatchQueue.main.async` never stop.
+
 ## Preliminary Verdict (macOS 26.6.2 Apple Silicon Cloud VM)
 
 | Check | Requirement | Measured (macOS 26.6.2 Cloud VM, 60 Hz) | Status |
