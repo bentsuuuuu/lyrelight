@@ -1,4 +1,3 @@
-import LyrelightCore
 import XCTest
 
 final class IdentityTests: XCTestCase {
