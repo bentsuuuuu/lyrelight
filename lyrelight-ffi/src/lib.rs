@@ -1,0 +1,22 @@
+//! UniFFI scaffolding and C ABI for the Lyrelight macOS shell.
+//!
+//! The app links this crate as a staticlib. Bindgen reads metadata from the
+//! cdylib. The C ABI is the Core Audio path; UniFFI is the app API.
+
+uniffi::setup_scaffolding!();
+
+mod c_abi;
+
+pub use c_abi::{lyrelight_c_abi_version, LYRELIGHT_C_ABI_VERSION};
+
+/// Product name from the portable core, exported to Swift.
+#[uniffi::export]
+pub fn product_name() -> String {
+    lyrelight_core::product_name().to_string()
+}
+
+/// Bundle ID prefix from the portable core, exported to Swift.
+#[uniffi::export]
+pub fn bundle_id_prefix() -> String {
+    lyrelight_core::bundle_id_prefix().to_string()
+}
