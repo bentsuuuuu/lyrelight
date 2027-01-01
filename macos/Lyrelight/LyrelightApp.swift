@@ -13,6 +13,7 @@ struct LyrelightApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let controller = NowPlayingController(source: ScriptingBridgePlayerSource())
 

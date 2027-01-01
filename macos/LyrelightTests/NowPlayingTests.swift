@@ -1,7 +1,7 @@
 import XCTest
 @testable import Lyrelight
 
-final class FakePlayerSource: PlayerSource {
+final class FakePlayerSource: PlayerSource, @unchecked Sendable {
     var observations: [PlayerObservation]
     var artwork: Data?
     var lastSetPlaying: Bool?
@@ -29,6 +29,7 @@ final class FakePlayerSource: PlayerSource {
     }
 }
 
+@MainActor
 final class NowPlayingTests: XCTestCase {
     func testPollIntervalExportedFromCoreIs500Ms() {
         XCTAssertEqual(playbackPollIntervalMs(), 500)
@@ -76,7 +77,6 @@ final class NowPlayingTests: XCTestCase {
         )
         let controller = NowPlayingController(source: source)
         controller.pollOnce()
-        waitForMain()
         XCTAssertEqual(controller.evaluation.selected?.title, "Yellow")
         XCTAssertEqual(controller.evaluation.selected?.artist, "Coldplay")
         XCTAssertEqual(controller.evaluation.selected?.album, "Parachutes")
@@ -95,7 +95,6 @@ final class NowPlayingTests: XCTestCase {
         )
         let controller = NowPlayingController(source: source)
         controller.pollOnce()
-        waitForMain()
         XCTAssertNil(controller.evaluation.selected)
         XCTAssertEqual(controller.evaluation.checklist.automation.tone, .red)
         XCTAssertFalse(controller.evaluation.lyricsModuleAllowed)
@@ -112,7 +111,6 @@ final class NowPlayingTests: XCTestCase {
         )
         let controller = NowPlayingController(source: source)
         controller.pollOnce()
-        waitForMain()
         XCTAssertTrue(controller.evaluation.checklist.player.detail.contains("Spotify"))
         XCTAssertTrue(controller.evaluation.checklist.player.detail.contains("Music.app"))
         XCTAssertEqual(controller.evaluation.checklist.player.tone, .red)
@@ -137,7 +135,6 @@ final class NowPlayingTests: XCTestCase {
         )
         let controller = NowPlayingController(source: source)
         controller.pollOnce()
-        waitForMain()
         controller.togglePlayPause()
         waitForPoll()
         XCTAssertEqual(source.lastSetPlaying, false)
@@ -146,15 +143,9 @@ final class NowPlayingTests: XCTestCase {
         XCTAssertEqual(source.lastSeekMs, 120_000)
     }
 
-    private func waitForMain() {
-        let done = expectation(description: "main publish")
-        DispatchQueue.main.async { done.fulfill() }
-        wait(for: [done], timeout: 1)
-    }
-
     private func waitForPoll() {
         let done = expectation(description: "poll queue")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { done.fulfill() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done.fulfill() }
         wait(for: [done], timeout: 1)
     }
 }

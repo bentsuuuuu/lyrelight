@@ -51,7 +51,7 @@ extension SBObject: MusicTrack {}
 
 /// Observes Spotify and Music.app. All Apple Events stay on the caller's queue,
 /// which `NowPlayingController` keeps off the main thread.
-final class ScriptingBridgePlayerSource: PlayerSource {
+final class ScriptingBridgePlayerSource: PlayerSource, @unchecked Sendable {
     private static let statePlaying = 0x6B50_5350 // 'kPSP'
     private static let statePaused = 0x6B50_5370 // 'kPSp'
     /// SBApplication.timeout is in ticks (1/60 s).
