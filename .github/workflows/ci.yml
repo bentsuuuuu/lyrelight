@@ -66,10 +66,21 @@ jobs:
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")
           LSUIElement=$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP/Contents/Info.plist")
           MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")
+          APPLE_EVENTS=$(/usr/libexec/PlistBuddy -c 'Print :NSAppleEventsUsageDescription' "$APP/Contents/Info.plist")
           echo "bundle=$BUNDLE_ID LSUIElement=$LSUIElement minOS=$MIN_OS"
           [[ "$BUNDLE_ID" == app.lyrelight.* ]]
           [[ "$LSUIElement" == "true" ]]
           [[ "$MIN_OS" == "26.0" ]]
+          [[ -n "$APPLE_EVENTS" ]]
+      - name: AEDeterminePermissionToAutomateTarget stays off the main thread
+        run: |
+          matches=$(grep -R --include='*.swift' -n 'AEDeterminePermissionToAutomateTarget' macos/Lyrelight || true)
+          echo "$matches"
+          echo "$matches" | grep -q 'AutomationPermission.swift'
+          extra=$(echo "$matches" | grep -v 'AutomationPermission.swift' | grep -v '^$' || true)
+          test -z "$extra"
+          grep -q 'must never run on the main thread' macos/Lyrelight/AutomationPermission.swift
+          grep -q 'Thread.isMainThread' macos/Lyrelight/AutomationPermission.swift
       - name: Unit tests that need no TCC
         run: |
           xcodebuild \

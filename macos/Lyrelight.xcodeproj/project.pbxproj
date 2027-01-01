@@ -399,6 +399,8 @@
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Lyrelight/Lyrelight-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Lyrelight.app/Contents/MacOS/Lyrelight";
+				BUNDLE_LOADER = "$(TEST_HOST)";
 			};
 			name = Debug;
 		};
@@ -435,6 +437,8 @@
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "Lyrelight/Lyrelight-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Lyrelight.app/Contents/MacOS/Lyrelight";
+				BUNDLE_LOADER = "$(TEST_HOST)";
 			};
 			name = Release;
 		};
