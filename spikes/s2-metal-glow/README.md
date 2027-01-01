@@ -124,6 +124,8 @@ PF-03 still passes with every driver detecting silence itself (0 callbacks, 0 co
 
 `CAMetalDisplayLink` produced frames on the M2 (metal-link rows are not 0 FPS), so the VM shadow stall did not show up in this matrix. Whether the shadow workaround is what kept it alive was not checked separately.
 
+**HITL:** the owner judged 30 Hz smooth enough on both displays for G1 and G8 (2027-01-01).
+
 ### Known quirks
 
 - **`CAMetalDisplayLink` stalls on a shadowless panel (VM).** When the link starts after the panel is on screen and `hasShadow = false`, the window server never presents its first 2–4 drawables and the link stops calling back. `startRendering` turns the shadow on for one run-loop turn as a workaround. Check on the M2 whether it is still needed.
