@@ -1,0 +1,173 @@
+{
+  "songs": [
+    {
+      "id": "HILA_-_Give_Me_the_Same",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "HILA",
+      "title": "Give Me The Same",
+      "genre": "Pop",
+      "language": "en",
+      "license": "BY-ND",
+      "source_url": "https://www.jamendo.com/track/1559261/give-me-the-same",
+      "filepath": "HILA_-_Give_Me_the_Same.mp3",
+      "hf_subset": "en"
+    },
+    {
+      "id": "Lower_Loveday_-_Is_It_Right_",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "Lower Loveday",
+      "title": "Is It Right?",
+      "genre": "Indie",
+      "language": "en",
+      "license": "BY-SA",
+      "source_url": "https://www.jamendo.com/track/1559614/is-it-right",
+      "filepath": "Lower_Loveday_-_Is_It_Right_.mp3",
+      "hf_subset": "en"
+    },
+    {
+      "id": "JASON_MILLER_-_CROWD_PLEASER",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "Jason Miller",
+      "title": "Crowdpleaser",
+      "genre": "Hip-Hop",
+      "language": "en",
+      "license": "BY-NC-SA",
+      "source_url": "https://www.jamendo.com/track/1144143/crowd-pleaser",
+      "filepath": "JASON_MILLER_-_CROWD_PLEASER.mp3",
+      "hf_subset": "en"
+    },
+    {
+      "id": "Avercage_-_Embers",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "Avercage",
+      "title": "Embers",
+      "genre": "Rock",
+      "language": "en",
+      "license": "BY-NC-SA",
+      "source_url": "https://www.jamendo.com/track/1465148/embers",
+      "filepath": "Avercage_-_Embers.mp3",
+      "hf_subset": "en"
+    },
+    {
+      "id": "Cortez_-_Feel__Stripped_",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "Cortez",
+      "title": "Feel (Stripped)",
+      "genre": "Pop",
+      "language": "en",
+      "license": "BY",
+      "source_url": "https://www.jamendo.com/track/1481500/feel-stripped",
+      "filepath": "Cortez_-_Feel__Stripped_.mp3",
+      "hf_subset": "en"
+    },
+    {
+      "id": "Baila_-_Alfonso_Lugo",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "ALFONSO LUGO",
+      "title": "Baila",
+      "genre": "Pop",
+      "language": "es",
+      "license": "CC BY-NC-SA",
+      "source_url": "https://www.jamendo.com/track/1890762/baila/lyrics",
+      "filepath": "Baila_-_Alfonso_Lugo.mp3",
+      "hf_subset": "es"
+    },
+    {
+      "id": "Palabras_-_Javier_Gomez_Bello",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "JAVIER GÓMEZ BELLO",
+      "title": "Palabras",
+      "genre": "Pop",
+      "language": "es",
+      "license": "CC BY-NC-SA",
+      "source_url": "https://www.jamendo.com/track/1379393/palabras/lyrics",
+      "filepath": "Palabras_-_Javier_Gomez_Bello.mp3",
+      "hf_subset": "es"
+    },
+    {
+      "id": "CHRISTMAS_AVEC_TOI_-_imfreshyourepretty",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "I'M FRESH! YOU'RE PRETTY!",
+      "title": "CHRISTMAS AVEC TOI",
+      "genre": "Pop",
+      "language": "fr",
+      "license": "CC BY",
+      "source_url": "https://www.jamendo.com/track/1173749/christmas-avec-toi/lyrics",
+      "filepath": "CHRISTMAS_AVEC_TOI_-_imfreshyourepretty.mp3",
+      "hf_subset": "fr"
+    },
+    {
+      "id": "Mes_Larmes_-_kobzx2z",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "KOBZX2Z",
+      "title": "Mes Larmes",
+      "genre": "Hip-Hop",
+      "language": "fr",
+      "license": "CC BY-NC-ND",
+      "source_url": "https://www.jamendo.com/track/1856693/mes-larmes/lyrics",
+      "filepath": "Mes_Larmes_-_kobzx2z.mp3",
+      "hf_subset": "fr"
+    },
+    {
+      "id": "Freifliegen_-_durch.dick.und.duenn",
+      "kind": "song",
+      "dataset": "JamendoLyrics MultiLang",
+      "artist": "Durch Dick und Dünn",
+      "title": "Freifliegen",
+      "genre": "Rock",
+      "language": "de",
+      "license": "CC BY-SA",
+      "source_url": "https://www.jamendo.com/track/34276/freifliegen/lyrics",
+      "filepath": "Freifliegen_-_durch.dick.und.duenn.mp3",
+      "hf_subset": "de"
+    }
+  ],
+  "thai_speech": [
+    {
+      "id": "th-farang-1",
+      "kind": "thai-speech",
+      "dataset": "Thai Recordings (aakanee), restored open data",
+      "language": "th",
+      "license": "CC BY-NC-SA 4.0",
+      "slug": "farang-1",
+      "timing_file": "033-farang-1.json",
+      "audio_url": "https://t46cpv46karlseg0.public.blob.vercel-storage.com/clean-v2/farang-1.mp3",
+      "duration_ms": 248259,
+      "note": "Spoken Thai with gold word times. Not a song. Used because no gold-timed CC Thai song corpus was available."
+    },
+    {
+      "id": "th-dressing-children-2",
+      "kind": "thai-speech",
+      "dataset": "Thai Recordings (aakanee), restored open data",
+      "language": "th",
+      "license": "CC BY-NC-SA 4.0",
+      "slug": "dressing-children-2",
+      "timing_file": "031-dressing-children-2.json",
+      "audio_url": "https://t46cpv46karlseg0.public.blob.vercel-storage.com/clean-v2/dressing-children-2.mp3",
+      "duration_ms": 223678,
+      "note": "Spoken Thai with gold word times. Not a song. Used because no gold-timed CC Thai song corpus was available."
+    },
+    {
+      "id": "th-coconut-tree-1",
+      "kind": "thai-speech",
+      "dataset": "Thai Recordings (aakanee), restored open data",
+      "language": "th",
+      "license": "CC BY-NC-SA 4.0",
+      "slug": "coconut-tree-1",
+      "timing_file": "018-coconut-tree-1.json",
+      "audio_url": "https://t46cpv46karlseg0.public.blob.vercel-storage.com/clean-v2/coconut-tree-1.mp3",
+      "duration_ms": 225419,
+      "note": "Spoken Thai with gold word times. Not a song. Used because no gold-timed CC Thai song corpus was available."
+    }
+  ],
+  "s5a_thai_songs_lrclib_only": true
+}
