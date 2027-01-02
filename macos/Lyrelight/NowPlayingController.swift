@@ -208,8 +208,22 @@ enum SystemSettingsOpener {
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
     ]
 
+    static let systemAudioURLs = [
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent",
+    ]
+
     static func openAutomation() {
-        for raw in automationURLs {
+        open(automationURLs)
+    }
+
+    static func openSystemAudio() {
+        open(systemAudioURLs)
+    }
+
+    private static func open(_ urls: [String]) {
+        for raw in urls {
             if let url = URL(string: raw), NSWorkspace.shared.open(url) {
                 return
             }

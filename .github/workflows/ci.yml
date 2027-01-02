@@ -29,6 +29,8 @@ jobs:
           rustup default 1.88.0
       - name: Test portable core
         run: cargo test -p lyrelight-core --locked
+      - name: Test FFI C ABI and UniFFI glow API
+        run: cargo test -p lyrelight-ffi --locked
 
   macos-app:
     name: macos-app
@@ -72,6 +74,21 @@ jobs:
           [[ "$LSUIElement" == "true" ]]
           [[ "$MIN_OS" == "26.0" ]]
           [[ -n "$APPLE_EVENTS" ]]
+          AUDIO_CAPTURE=$(/usr/libexec/PlistBuddy -c 'Print :NSAudioCaptureUsageDescription' "$APP/Contents/Info.plist")
+          [[ -n "$AUDIO_CAPTURE" ]]
+          if /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP/Contents/Info.plist" >/dev/null 2>&1; then
+            echo "Glow must not request microphone permission"
+            exit 1
+          fi
+      - name: System audio tap uses Core Audio, not ScreenCaptureKit or the mic
+        run: |
+          tap_files="macos/Lyrelight/ProcessTapSession.m macos/Lyrelight/ProcessTapSession.h macos/Lyrelight/GlowTapIOProc.c macos/Lyrelight/GlowTapIOProc.h macos/Lyrelight/GlowAudioPipeline.swift"
+          if grep -nE 'ScreenCaptureKit|AVCaptureDevice|AVAudioEngine' $tap_files; then
+            echo "Process tap path must not use ScreenCaptureKit or microphone capture"
+            exit 1
+          fi
+          grep -q 'AudioHardwareCreateProcessTap' macos/Lyrelight/ProcessTapSession.m
+          grep -q 'NSAudioCaptureUsageDescription' macos/Lyrelight/Info.plist
       - name: AEDeterminePermissionToAutomateTarget stays off the main thread
         run: |
           matches=$(grep -R --include='*.swift' -n 'AEDeterminePermissionToAutomateTarget' macos/Lyrelight || true)
