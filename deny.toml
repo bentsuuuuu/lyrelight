@@ -24,4 +24,6 @@ allow = [
     "Unlicense",
     "MPL-2.0",
     "OpenSSL",
+    # Mozilla CA bundle data pulled in by ureq/rustls for LRCLIB HTTPS.
+    "CDLA-Permissive-2.0",
 ]

@@ -4,6 +4,7 @@ import SwiftUI
 /// Menu-bar popover: current track, artwork, transport, and the VS-01 checklist.
 struct PopoverView: View {
     @ObservedObject var controller: NowPlayingController
+    @ObservedObject var lyrics: LyricsController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -20,7 +21,7 @@ struct PopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 340)
     }
 
     @ViewBuilder
@@ -115,9 +116,67 @@ struct PopoverView: View {
             checklistRow(controller.evaluation.checklist.player)
             checklistRow(controller.evaluation.checklist.automation)
             checklistRow(controller.evaluation.checklist.currentTrack)
+            lyricsChecklistRow(lyrics.checklist)
             Button("Open System Settings") {
                 SystemSettingsOpener.openAutomation()
             }
+            Divider()
+            providerSettings
+        }
+    }
+
+    private var providerSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Lyrics providers")
+                .font(.subheadline.weight(.semibold))
+            ForEach(Array(lyrics.providers.enumerated()), id: \.element.id) { index, provider in
+                HStack {
+                    Toggle(provider.displayName, isOn: Binding(
+                        get: { provider.enabled },
+                        set: { lyrics.setProviderEnabled(provider.id, enabled: $0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    Spacer()
+                    Button("Up") { lyrics.moveProvider(provider.id, offset: -1) }
+                        .disabled(index == 0)
+                    Button("Down") { lyrics.moveProvider(provider.id, offset: 1) }
+                        .disabled(index == lyrics.providers.count - 1)
+                }
+                .font(.caption)
+            }
+            Text("Local folder: \(lyrics.localFolderPath)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Button("Choose local lyrics folder…") {
+                lyrics.chooseLocalFolder()
+            }
+            .font(.caption)
+        }
+    }
+
+    private func lyricsChecklistRow(_ row: LyricsChecklistRow) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(lyricsColor(for: row.tone))
+                .frame(width: 8, height: 8)
+                .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .font(.caption.weight(.semibold))
+                Text(row.detail)
+                    .font(.caption)
+                    .foregroundStyle(row.tone == .red ? Color.red : Color.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func lyricsColor(for tone: LyricsChecklistTone) -> Color {
+        switch tone {
+        case .green: return .green
+        case .amber: return .orange
+        case .red: return .red
         }
     }
 

@@ -4,6 +4,7 @@
 //! selection and the VS-01 checklist live here so Windows core tests can
 //! cover them. ScriptingBridge stays in the macOS shell.
 
+pub mod lyrics;
 pub mod now_playing;
 
 /// Product name shared by the repo, packages, and the macOS app.

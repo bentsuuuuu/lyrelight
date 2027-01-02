@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Syllable" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+  <body>
+    <div>
+      <p begin="0.0" end="1.2">
+        <span begin="0.0" end="0.4">to</span>
+        <span begin="0.4" end="0.8">geth</span>
+        <span begin="0.8" end="1.2">er</span>
+      </p>
+    </div>
+  </body>
+</tt>

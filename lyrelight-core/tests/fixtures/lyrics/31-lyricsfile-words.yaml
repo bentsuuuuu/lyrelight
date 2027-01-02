@@ -1,0 +1,19 @@
+version: '1.0'
+metadata:
+  title: Word Timed
+  artist: Fixture
+  duration_ms: 8000
+  instrumental: false
+lines:
+- text: Look at the stars
+  start_ms: 33370
+  end_ms: 34667
+  words:
+  - text: 'Look '
+    start_ms: 33370
+  - text: 'at '
+    start_ms: 33803
+  - text: 'the '
+    start_ms: 33944
+  - text: stars
+    start_ms: 34152

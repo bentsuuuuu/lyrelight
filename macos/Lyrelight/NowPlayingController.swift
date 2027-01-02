@@ -9,6 +9,14 @@ protocol PlayerSource: AnyObject, Sendable {
     func loadArtwork(for snapshot: TrackSnapshot) -> Data?
     func setPlaying(_ playing: Bool, player: PlayerId)
     func seek(player: PlayerId, positionMs: Double)
+    /// Cheap position read for lyrics seek snap. Default is unused.
+    func readPlaybackClock(player: PlayerId) -> (positionMs: Double, playing: Bool)?
+}
+
+extension PlayerSource {
+    func readPlaybackClock(player: PlayerId) -> (positionMs: Double, playing: Bool)? {
+        nil
+    }
 }
 
 /// Result of one background poll, published onto the main actor.
@@ -82,6 +90,15 @@ final class NowPlayingPollLoop: @unchecked Sendable {
         queue.sync { pollOnce() }
     }
 
+    func readPlaybackClock(
+        player: PlayerId,
+        completion: @escaping @Sendable ((positionMs: Double, playing: Bool)?) -> Void
+    ) {
+        queue.async { [weak self] in
+            completion(self?.source.readPlaybackClock(player: player))
+        }
+    }
+
     var lastPollUptimeNsSnapshot: UInt64 {
         queue.sync { lastPollUptimeNs }
     }
@@ -130,6 +147,7 @@ final class NowPlayingController: ObservableObject {
 
     private let pollLoop: NowPlayingPollLoop
     private var positionTimer: Timer?
+    weak var lyrics: LyricsController?
 
     init(source: PlayerSource) {
         self.pollLoop = NowPlayingPollLoop(source: source)
@@ -183,12 +201,25 @@ final class NowPlayingController: ObservableObject {
         apply(pollLoop.pollOnceSync())
     }
 
+    /// Position sample used by the lyrics overlay to snap after a seek.
+    /// Apple Events stay on the now-playing poll queue.
+    func readSelectedClock(
+        completion: @escaping @Sendable ((positionMs: Double, playing: Bool)?) -> Void
+    ) {
+        guard let selected = evaluation.selected else {
+            completion(nil)
+            return
+        }
+        pollLoop.readPlaybackClock(player: selected.player, completion: completion)
+    }
+
     private func apply(_ result: NowPlayingPollResult) {
         evaluation = result.evaluation
         if result.artworkChanged {
             artwork = result.artworkData.flatMap { NSImage(data: $0) }
         }
         refreshDisplayedPosition()
+        lyrics?.syncFromNowPlaying()
     }
 
     private func refreshDisplayedPosition() {

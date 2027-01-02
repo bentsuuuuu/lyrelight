@@ -1,0 +1,27 @@
+version: '1.0'
+metadata:
+  title: Two Lines
+  artist: Fixture
+  duration_ms: 8000
+  instrumental: false
+lines:
+- text: Look at the stars
+  start_ms: 1000
+  end_ms: 2500
+  words:
+  - text: 'Look '
+    start_ms: 1000
+  - text: 'at '
+    start_ms: 1400
+  - text: 'the '
+    start_ms: 1700
+  - text: stars
+    start_ms: 2000
+- text: Look how they shine
+  start_ms: 3000
+  end_ms: 5000
+  words:
+  - text: 'Look '
+    start_ms: 3000
+  - text: how
+    start_ms: 3600
