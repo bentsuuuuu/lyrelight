@@ -33,6 +33,13 @@ fn kick_track(sample_rate: u32, bpm: f32, seconds: f32, freq_start: f32) -> (Vec
     (samples, beats)
 }
 
+fn median_ibi(beats: &[f64]) -> f64 {
+    assert!(beats.len() >= 2, "need at least two beats to score timing");
+    let mut ibi: Vec<f64> = beats.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    ibi.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ibi[ibi.len() / 2]
+}
+
 fn detect_beats(samples: &[f32], sample_rate: u32) -> Vec<f64> {
     let mut engine = DspEngine::new(DspConfig::default_for_sample_rate(sample_rate));
     let hop = engine.hop_size();
@@ -174,6 +181,40 @@ fn ring_wraparound_and_drop_accounting() {
     assert_eq!(ts, 2000);
     assert_eq!(out[0], 0.0);
     assert_eq!(out[199], 199.0);
+}
+
+#[test]
+fn two_audio_patterns_produce_different_beat_timing() {
+    let sr = 48_000;
+    let (slow, _) = kick_track(sr, 90.0, 6.0, 55.0);
+    let (fast, _) = kick_track(sr, 140.0, 6.0, 55.0);
+    let slow_beats = detect_beats(&slow, sr);
+    let fast_beats = detect_beats(&fast, sr);
+    let slow_ibi = median_ibi(&slow_beats);
+    let fast_ibi = median_ibi(&fast_beats);
+    assert!(
+        (slow_ibi - 60.0 / 90.0).abs() < 0.04,
+        "90 BPM pattern should keep ~667 ms spacing, got {slow_ibi}"
+    );
+    assert!(
+        (fast_ibi - 60.0 / 140.0).abs() < 0.04,
+        "140 BPM pattern should keep ~429 ms spacing, got {fast_ibi}"
+    );
+    assert!(
+        (slow_ibi - fast_ibi).abs() > 0.15,
+        "two patterns must not collapse to the same beat clock ({slow_ibi} vs {fast_ibi})"
+    );
+}
+
+#[test]
+fn g1_beat_drive_follows_the_envelope_not_the_wall_clock() {
+    let settings = GlowSettings::default();
+    let (quiet, _) = visual_drive(&settings, 0.18, 0.22, 1.0);
+    let (loud, _) = visual_drive(&settings, 0.91, 0.22, 1.0);
+    let (later, _) = visual_drive(&settings, 0.91, 0.22, 9.5);
+    assert!((quiet - 0.18).abs() < 1e-5);
+    assert!((loud - 0.91).abs() < 1e-5);
+    assert_eq!(loud, later, "G1 must not pulse from wall-clock time");
 }
 
 #[test]

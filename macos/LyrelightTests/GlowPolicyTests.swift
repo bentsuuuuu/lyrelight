@@ -15,6 +15,17 @@ final class GlowPolicyTests: XCTestCase {
         XCTAssertEqual(visualDriveBeat(settings: settings, envelope: 0.9, loudness: 0.8, timeS: 1), 0.28, accuracy: 0.0001)
     }
 
+    func testG1BeatDriveFollowsEnvelopeNotWallClock() {
+        let settings = defaultGlowSettings()
+        XCTAssertEqual(visualDriveBeat(settings: settings, envelope: 0.2, loudness: 0.3, timeS: 1), 0.2, accuracy: 0.0001)
+        XCTAssertEqual(visualDriveBeat(settings: settings, envelope: 0.85, loudness: 0.3, timeS: 1), 0.85, accuracy: 0.0001)
+        XCTAssertEqual(
+            visualDriveBeat(settings: settings, envelope: 0.85, loudness: 0.3, timeS: 9),
+            visualDriveBeat(settings: settings, envelope: 0.85, loudness: 0.3, timeS: 1),
+            accuracy: 0.0001
+        )
+    }
+
     func testDeniedSystemAudioKeepsGlowOff() {
         XCTAssertFalse(glowModuleAllowed(permission: .denied, enabled: true))
         XCTAssertFalse(

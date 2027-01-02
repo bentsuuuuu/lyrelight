@@ -20,6 +20,7 @@ final class GlowController: ObservableObject {
     private var paletteStartedAt: CFTimeInterval = 0
     private var cancellables: [AnyCancellable] = []
     private var startingTap = false
+    private var overlayLive = false
 
     init(nowPlaying: NowPlayingController) {
         self.nowPlaying = nowPlaying
@@ -139,7 +140,14 @@ final class GlowController: ObservableObject {
             if pipeline.isRunning {
                 sessionRunning = true
                 startDisplayTimer()
-                rebuildDisplays()
+                // Now-playing publishes every 500 ms. Rebuilding here tore down
+                // the Metal overlay on that poll clock, so G1 pulsed at 120 BPM
+                // on every song instead of following the tapped audio.
+                if !overlayLive {
+                    rebuildDisplays()
+                } else {
+                    tickRender()
+                }
                 return
             }
             if startingTap { return }
@@ -177,17 +185,20 @@ final class GlowController: ObservableObject {
         pipeline.stop()
         overlay?.enterSilentIdle()
         overlay?.teardown()
+        overlayLive = false
         sessionRunning = false
         displayLinkRunning = false
     }
 
     private func startDisplayTimer() {
         guard displayTimer == nil else { return }
-        displayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tickRender()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
     }
 
     private func stopDisplayTimer() {
@@ -199,7 +210,11 @@ final class GlowController: ObservableObject {
         guard sessionRunning || pipeline.isRunning else { return }
         overlay?.rebuild(target: settings.displayTarget)
         overlay?.startRendering()
+        overlayLive = (overlay?.panelCount ?? 0) > 0
         displayLinkRunning = overlay?.anyDisplayLinkRunning ?? false
+        if sessionRunning {
+            tickRender()
+        }
     }
 
     private func tickRender() {
