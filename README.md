@@ -40,7 +40,7 @@ Grant **Automation** for Spotify and Music.app when macOS asks. `AEDeterminePerm
 
 Default lyrics fetches call only:
 
-- `lrclib.net` — LRCLIB `/api/get`
+- `lrclib.net` — LRCLIB `/api/get`, then `/api/search` when that hit is missing, outside ±2 s, or has no synced lyrics
 
 Artwork is read from Spotify or Music.app on this Mac. There is no telemetry.
 

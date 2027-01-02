@@ -1,4 +1,6 @@
 //! LRCLIB `/api/get` provider (FR-LY-02). Identifying User-Agent, Retry-After.
+//! `/api/get` requires an exact album and can return a plain-only row, or a
+//! nearby cut outside ±2 s. Search on the same host recovers a synced match.
 
 use super::model::LyricsQuery;
 use super::provider::{LyricsProvider, ProviderError, ProviderPayload};
@@ -153,6 +155,12 @@ impl Default for LrclibProvider<UreqHttp> {
 
 #[derive(Debug, Deserialize)]
 struct LrclibRecord {
+    #[serde(rename = "trackName")]
+    track_name: Option<String>,
+    #[serde(rename = "artistName")]
+    artist_name: Option<String>,
+    #[serde(rename = "albumName")]
+    album_name: Option<String>,
     duration: Option<f64>,
     instrumental: Option<bool>,
     #[serde(rename = "hasWordSync")]
@@ -160,6 +168,76 @@ struct LrclibRecord {
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
     lyricsfile: Option<String>,
+}
+
+impl<H: HttpGet> LrclibProvider<H> {
+    fn request(
+        &self,
+        url: &str,
+        deadline: std::time::Instant,
+    ) -> Result<HttpResponse, ProviderError> {
+        let timeout = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(ProviderError::Timeout)?;
+        let response = self.http.get(url, &lyrics_user_agent(), timeout)?;
+        if response.status == 429 || response.status == 503 {
+            if let Some(secs) = response.retry_after_secs {
+                self.retry.honour(secs);
+            }
+            return Err(ProviderError::Unavailable(format!(
+                "LRCLIB HTTP {}",
+                response.status
+            )));
+        }
+        Ok(response)
+    }
+
+    fn search_synced(
+        &self,
+        query: &LyricsQuery,
+        deadline: std::time::Instant,
+    ) -> Result<ProviderPayload, ProviderError> {
+        let response = self.request(&lrclib_search_url(query), deadline)?;
+        if response.status == 404 {
+            return Err(ProviderError::NotFound);
+        }
+        if response.status != 200 {
+            return Err(ProviderError::Unavailable(format!(
+                "LRCLIB HTTP {}",
+                response.status
+            )));
+        }
+        let records: Vec<LrclibRecord> = serde_json::from_str(&response.body)
+            .map_err(|err| ProviderError::Unavailable(err.to_string()))?;
+        let mut best: Option<(u8, f64, String)> = None;
+        for record in records {
+            if !names_match(query, &record) {
+                continue;
+            }
+            let Some(body) = synced_body(&record, query) else {
+                continue;
+            };
+            let album_rank = album_rank(query, record.album_name.as_deref());
+            let delta = duration_delta(query, record.duration).unwrap_or(0.0);
+            let better = match &best {
+                None => true,
+                Some((best_album, best_delta, _)) => {
+                    album_rank < *best_album || (album_rank == *best_album && delta < *best_delta)
+                }
+            };
+            if better {
+                best = Some((album_rank, delta, body));
+            }
+        }
+        let body = best
+            .map(|(_, _, body)| body)
+            .ok_or(ProviderError::NotFound)?;
+        Ok(ProviderPayload {
+            body,
+            provider_id: LRCLIB_PROVIDER_ID.to_string(),
+        })
+    }
 }
 
 impl<H: HttpGet> LyricsProvider for LrclibProvider<H> {
@@ -181,53 +259,27 @@ impl<H: HttpGet> LyricsProvider for LrclibProvider<H> {
                 "LRCLIB Retry-After is still in effect".to_string(),
             ));
         }
-        let url = lrclib_get_url(query);
-        let response = self.http.get(&url, &lyrics_user_agent(), timeout)?;
-        if response.status == 429 || response.status == 503 {
-            if let Some(secs) = response.retry_after_secs {
-                self.retry.honour(secs);
-            }
-            return Err(ProviderError::Unavailable(format!(
-                "LRCLIB HTTP {}",
-                response.status
-            )));
-        }
-        if response.status == 404 {
-            return Err(ProviderError::NotFound);
-        }
-        if response.status != 200 {
-            return Err(ProviderError::Unavailable(format!(
-                "LRCLIB HTTP {}",
-                response.status
-            )));
-        }
-        let record: LrclibRecord = serde_json::from_str(&response.body)
-            .map_err(|err| ProviderError::Unavailable(err.to_string()))?;
-        if record.instrumental.unwrap_or(false) {
-            return Err(ProviderError::NotFound);
-        }
-        if let (Some(requested), Some(got)) = (query.duration_ms, record.duration) {
-            let delta = (got - (requested as f64 / 1000.0)).abs();
-            if delta > 2.0 {
+        let deadline = std::time::Instant::now() + timeout;
+        let response = self.request(&lrclib_get_url(query), deadline)?;
+        if response.status == 200 {
+            let record: LrclibRecord = serde_json::from_str(&response.body)
+                .map_err(|err| ProviderError::Unavailable(err.to_string()))?;
+            if record.instrumental.unwrap_or(false) {
                 return Err(ProviderError::NotFound);
             }
+            if let Some(body) = synced_body(&record, query) {
+                return Ok(ProviderPayload {
+                    body,
+                    provider_id: LRCLIB_PROVIDER_ID.to_string(),
+                });
+            }
+        } else if response.status != 404 {
+            return Err(ProviderError::Unavailable(format!(
+                "LRCLIB HTTP {}",
+                response.status
+            )));
         }
-        let body = if record.has_word_sync.unwrap_or(false) {
-            record
-                .lyricsfile
-                .filter(|text| !text.trim().is_empty())
-                .or(record.synced_lyrics)
-        } else {
-            record
-                .synced_lyrics
-                .filter(|text| !text.trim().is_empty())
-                .or(record.lyricsfile)
-        }
-        .ok_or(ProviderError::NotFound)?;
-        Ok(ProviderPayload {
-            body,
-            provider_id: LRCLIB_PROVIDER_ID.to_string(),
-        })
+        self.search_synced(query, deadline)
     }
 }
 
@@ -248,6 +300,94 @@ pub fn lrclib_get_url(query: &LyricsQuery) -> String {
         }
     }
     url
+}
+
+/// Title and artist search. Album is applied after the ±2 s filter so a
+/// Spotify album string that LRCLIB stores under another release name still hits.
+pub fn lrclib_search_url(query: &LyricsQuery) -> String {
+    format!(
+        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        urlencoding(&query.title),
+        urlencoding(&query.artist)
+    )
+}
+
+fn synced_body(record: &LrclibRecord, query: &LyricsQuery) -> Option<String> {
+    if record.instrumental.unwrap_or(false) {
+        return None;
+    }
+    if duration_delta(query, record.duration).is_some_and(|delta| delta > 2.0) {
+        return None;
+    }
+    let synced = record
+        .synced_lyrics
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let lyricsfile = record
+        .lyricsfile
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| lyricsfile_has_timing(text))
+        .map(str::to_string);
+    if record.has_word_sync.unwrap_or(false) {
+        lyricsfile.or(synced)
+    } else {
+        synced.or(lyricsfile)
+    }
+}
+
+fn lyricsfile_has_timing(text: &str) -> bool {
+    text.contains("start_ms:")
+}
+
+fn duration_delta(query: &LyricsQuery, got: Option<f64>) -> Option<f64> {
+    match (query.duration_ms, got) {
+        (Some(requested), Some(got)) => Some((got - (requested as f64 / 1000.0)).abs()),
+        _ => None,
+    }
+}
+
+fn names_match(query: &LyricsQuery, record: &LrclibRecord) -> bool {
+    let title_ok = record
+        .track_name
+        .as_deref()
+        .map(|name| name.trim() == query.title.trim())
+        .unwrap_or(true);
+    let artist_ok = record
+        .artist_name
+        .as_deref()
+        .map(|name| name.trim() == query.artist.trim())
+        .unwrap_or(true);
+    title_ok && artist_ok
+}
+
+fn album_rank(query: &LyricsQuery, album: Option<&str>) -> u8 {
+    let Some(wanted) = query
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|album| !album.is_empty())
+    else {
+        return 1;
+    };
+    let Some(got) = album.map(str::trim).filter(|album| !album.is_empty()) else {
+        return 2;
+    };
+    if got.eq_ignore_ascii_case(wanted) {
+        0
+    } else if album_compatible(wanted, got) {
+        1
+    } else {
+        2
+    }
+}
+
+fn album_compatible(wanted: &str, got: &str) -> bool {
+    let wanted = wanted.to_lowercase();
+    let got = got.to_lowercase();
+    got.starts_with(&wanted) || wanted.starts_with(&got)
 }
 
 /// Parse `Retry-After` as delay-seconds or an HTTP-date.

@@ -119,12 +119,20 @@ impl HttpGet for ScriptedHttp {
         _timeout: Duration,
     ) -> Result<HttpResponse, ProviderError> {
         self.hits.fetch_add(1, Ordering::SeqCst);
+        assert!(url.starts_with("https://lrclib.net/api/"));
+        assert!(user_agent.starts_with("Lyrelight/"));
+        assert!(user_agent.contains("github.com/bentsuuuuu/lyrelight"));
+        if url.contains("/api/search?") {
+            return Ok(HttpResponse {
+                status: 200,
+                retry_after_secs: None,
+                body: "[]".into(),
+            });
+        }
         assert!(url.starts_with("https://lrclib.net/api/get?"));
         assert!(url.contains("track_name=Yellow"));
         assert!(url.contains("artist_name=Coldplay"));
         assert!(url.contains("duration=266"));
-        assert!(user_agent.starts_with("Lyrelight/"));
-        assert!(user_agent.contains("github.com/bentsuuuuu/lyrelight"));
         Ok(HttpResponse {
             status: self.status,
             retry_after_secs: self.retry_after,
@@ -361,6 +369,143 @@ fn hanging_provider_times_out_at_three_seconds_and_falls_through() {
         "3 s timeout, got {elapsed:?}"
     );
     assert_eq!(document.provider_id, "lrclib");
+}
+
+/// Spotify metadata for 藍二乗: Japanese album `藍二乗`, duration 248452 ms.
+/// `/api/get` with that album returns an unsynced record. Title and artist
+/// alone return the 246 s album cut, which fails the ±2 s gate.
+struct AinijouHttp {
+    hits: AtomicUsize,
+}
+
+impl HttpGet for AinijouHttp {
+    fn get(
+        &self,
+        url: &str,
+        user_agent: &str,
+        _timeout: Duration,
+    ) -> Result<HttpResponse, ProviderError> {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        assert!(url.starts_with("https://lrclib.net/api/"));
+        assert!(user_agent.starts_with("Lyrelight/"));
+        if url.contains("/api/search?") {
+            assert!(url.contains("track_name="));
+            assert!(url.contains("artist_name="));
+            let body = serde_json::json!([
+                {
+                    "id": 11261875,
+                    "trackName": "藍二乗",
+                    "artistName": "ヨルシカ",
+                    "albumName": "藍二乗",
+                    "duration": 248.0,
+                    "instrumental": false,
+                    "hasWordSync": false,
+                    "syncedLyrics": null,
+                    "lyricsfile": "version: '1.0'\nlines: []\nplain: |-\n  変わらない風景\n"
+                },
+                {
+                    "id": 1071644,
+                    "trackName": "藍二乗",
+                    "artistName": "ヨルシカ",
+                    "albumName": "だから僕は音楽を辞めた",
+                    "duration": 246.0,
+                    "instrumental": false,
+                    "hasWordSync": false,
+                    "syncedLyrics": "[00:00.41]album cut\n",
+                    "lyricsfile": ""
+                },
+                {
+                    "id": 22994144,
+                    "trackName": "藍二乗",
+                    "artistName": "ヨルシカ",
+                    "albumName": "藍二乗 - Single",
+                    "duration": 248.523175,
+                    "instrumental": false,
+                    "hasWordSync": false,
+                    "syncedLyrics": "[00:00.55]変わらない風景 浅い正午\n",
+                    "lyricsfile": ""
+                }
+            ])
+            .to_string();
+            return Ok(HttpResponse {
+                status: 200,
+                retry_after_secs: None,
+                body,
+            });
+        }
+        assert!(url.starts_with("https://lrclib.net/api/get?"));
+        if url.contains("album_name=") {
+            let body = serde_json::json!({
+                "id": 11261875,
+                "trackName": "藍二乗",
+                "artistName": "ヨルシカ",
+                "albumName": "藍二乗",
+                "duration": 248.0,
+                "instrumental": false,
+                "hasWordSync": false,
+                "syncedLyrics": null,
+                "plainLyrics": "変わらない風景",
+                "lyricsfile": "version: '1.0'\nlines: []\nplain: |-\n  変わらない風景\n"
+            })
+            .to_string();
+            return Ok(HttpResponse {
+                status: 200,
+                retry_after_secs: None,
+                body,
+            });
+        }
+        let body = serde_json::json!({
+            "id": 1071644,
+            "trackName": "藍二乗",
+            "artistName": "ヨルシカ",
+            "albumName": "だから僕は音楽を辞めた",
+            "duration": 246.0,
+            "instrumental": false,
+            "hasWordSync": false,
+            "syncedLyrics": "[00:00.41]album cut\n",
+            "lyricsfile": ""
+        })
+        .to_string();
+        Ok(HttpResponse {
+            status: 200,
+            retry_after_secs: None,
+            body,
+        })
+    }
+}
+
+fn ainijou_query(album: Option<&str>) -> LyricsQuery {
+    LyricsQuery {
+        title: "藍二乗".into(),
+        artist: "ヨルシカ".into(),
+        album: album.map(str::to_string),
+        duration_ms: Some(248_452),
+    }
+}
+
+#[test]
+fn lrclib_spotify_ainijou_uses_synced_match_within_two_seconds() {
+    let provider = LrclibProvider::with_http(AinijouHttp {
+        hits: AtomicUsize::new(0),
+    });
+    let with_album = provider
+        .fetch(&ainijou_query(Some("藍二乗")), Duration::from_secs(3))
+        .expect("synced single");
+    assert!(
+        with_album.body.contains("[00:00.55]変わらない風景"),
+        "album get returned an unsynced record; lookup must keep a synced ±2 s match, got {}",
+        with_album.body
+    );
+    assert!(!with_album.body.contains("album cut"));
+
+    let without_album = provider
+        .fetch(&ainijou_query(None), Duration::from_secs(3))
+        .expect("synced single without album");
+    assert!(
+        without_album.body.contains("[00:00.55]変わらない風景"),
+        "title/artist get returned the 246 s cut; ±2 s of 248.452 s must select the synced single, got {}",
+        without_album.body
+    );
 }
 
 #[test]
